@@ -1,0 +1,1441 @@
+---
+title: "INSUREANALYTICS"
+subtitle: "An Intelligent Medical Insurance Cost Prediction, Customer Segmentation and Risk Analysis Framework Using R"
+author: "TALWANA GRACE MERCY | Reg. No. M25B38/002 | BSc Data Science, Year 2, Semester 1 | DSC2104 Big Data Analytics (R) & Technologies"
+date: "Advent 2026 Semester Examination, Uganda Christian University"
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+    toc_float:
+      collapsed: false
+    number_sections: true
+    theme: flatly
+    highlight: tango
+    code_folding: show
+    self_contained: true
+---
+
+<style>
+h1, h2, h3, h4 { color: #1B4332; }
+.title, .subtitle { color: #1B4332; }
+.toc-content, body { font-family: "Trebuchet MS", Arial, sans-serif; }
+.list-group-item.active, .list-group-item.active:hover, .list-group-item.active:focus { background-color: #2D6A4F; border-color: #2D6A4F; }
+blockquote { border-left: 5px solid #40916C; background: #D8F3DC; color: #1B4332; font-size: 14px; }
+table { font-size: 13px; }
+</style>
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE,
+                      fig.width = 8, fig.height = 5, dpi = 110, fig.align = "center")
+```
+
+# Project overview {#overview}
+
+**INSUREANALYTICS** is one connected analytical workflow, built in R on the supplied *medical insurance dataset.csv*. Each milestone consumes the saved output of the previous one:
+
+`Raw CSV -> Talwana Data.rds -> (M2 models) -> Talwana Data Clustered.rds -> Talwana Data WithNotes.rds -> Talwana Data Final.rds -> (M5 ensembles)`
+
+**Business problem.** An insurer wants to understand which customer characteristics are *associated with* annual medical charges, predict those charges, flag high-cost customers, discover natural customer groups, test whether free-text intake notes add information, and decide whether ensemble learning is worth its extra complexity.
+
+> **Important caution.** Every finding here is a *statistical association* in one dataset. None of it proves causation, and a "high-cost" customer is not automatically a medically "high-risk" one.
+
+## Objectives
+
+1. Clean and validate the data, then explore cost drivers (Milestone 1).
+2. Build and compare regression and classification models (Milestone 2).
+3. Discover customer segments with clustering (Milestone 3).
+4. Generate, clean and mine free-text intake notes (Milestone 4).
+5. Compare bagging and boosting against the best single model (Milestone 5).
+
+## Examination requirement-to-marks checklist
+
+| Milestone | Task | Marks | Where in this notebook |
+|---|---|---:|---|
+| M1 | (a) Load data, show first rows | 1 | Section 2 |
+| M1 | (b) Missing/invalid values, clean, verify | 6 | Section 3 |
+| M1 | (c) Round charges to 2 dp, show 5 rows | 3 | Section 3 |
+| M1 | (d) Save `Talwana Data.rds` | 2 | Section 3 |
+| M1 | (e) BMI vs charges; smokers vs non-smokers | 5 | Section 4 |
+| M1 | (f) Correlation analysis | 3 | Section 4 |
+| M2 | (a) Simple vs multiple regression, R-squared | 4 | Section 5 |
+| M2 | (b) scale + polynomial + linear regression pipeline | 3 | Section 5 |
+| M2 | (c) 80/20 split with sanity check | 2 | Section 5 |
+| M2 | (d) Ridge regression, test R-squared | 3 | Section 5 |
+| M2 | (e) Degree-2 polynomial Ridge, test R-squared | 3 | Section 5 |
+| M2 | (f) High/low-cost classification, report, confusion matrix | 3 | Section 5 |
+| M2 | (g) Compare models; save regression + classification models | 2 | Section 5 |
+| M3 | (a)-(f) Scale, choose k, fit, profile, plot, save, highest-risk cluster | 2+4+6+3+2+3 | Section 6 |
+| M4 | (a)-(e) Notes, cleaning, word clouds, features, re-evaluation | 5+4+4+4+3 | Section 7 |
+| M5 | (a)-(f) Target, bagging, boosting, comparison, save, summary | 1+5+5+4+2+3 | Section 8 |
+
+**Information not given in the exam paper (stated, not invented):** the paper does not say which gender code is male. It lists "Male or Female" with codes "1 or 2", so this notebook assumes **1 = Male, 2 = Female** and flags it as an assumption. Region coding (1 NW, 2 NE, 3 SW, 4 SE) *is* given in the paper.
+
+# Packages, paths and helper settings
+
+```{r packages}
+# Packages used. Most are called with pkg:: so that nothing masks base/ggplot2 functions.
+needed <- c("dplyr", "tidyr", "ggplot2", "scales", "glmnet", "cluster", "randomForest",
+            "gbm", "SnowballC", "tm", "wordcloud", "gridExtra", "knitr")
+missing_pkgs <- needed[!vapply(needed, requireNamespace, logical(1), quietly = TRUE)]
+if (length(missing_pkgs) > 0) {
+  message("Installing missing packages: ", paste(missing_pkgs, collapse = ", "))
+  install.packages(missing_pkgs, repos = "https://cloud.r-project.org")
+}
+library(dplyr); library(tidyr); library(ggplot2)
+set.seed(2026)   # one global seed for reproducibility; re-set before each random step
+```
+
+```{r paths}
+# Folder layout: this Rmd lives in INSUREANALYTICS/02_R_Markdown
+root       <- if (basename(getwd()) == "02_R_Markdown") normalizePath("..") else normalizePath(getwd())
+dir_data   <- file.path(root, "03_Data")
+dir_models <- file.path(root, "04_Models")
+dir_vis    <- file.path(root, "05_Visualisations")
+dir.create(dir_data,   showWarnings = FALSE, recursive = TRUE)
+dir.create(dir_models, showWarnings = FALSE, recursive = TRUE)
+for (m in 1:5) dir.create(file.path(dir_vis, paste0("Milestone", m)), showWarnings = FALSE, recursive = TRUE)
+
+# Find the supplied CSV anywhere inside the project folder
+csv_candidates <- list.files(root, pattern = "medical.*insurance.*\\.csv$", recursive = TRUE,
+                             full.names = TRUE, ignore.case = TRUE)
+stopifnot("Place the medical insurance CSV inside the INSUREANALYTICS folder (e.g. 03_Data)." =
+            length(csv_candidates) >= 1)
+csv_path <- csv_candidates[1]
+cat("Using dataset:", csv_path, "\n")
+
+# Exact file names required by the examination paper
+f_data     <- file.path(dir_data,   "Talwana Data.rds")
+f_reg      <- file.path(dir_models, "Talwana RegressionModel.rds")
+f_cls      <- file.path(dir_models, "Talwana ClassificationModel.rds")
+f_clustd   <- file.path(dir_data,   "Talwana Data Clustered.rds")
+f_clustm   <- file.path(dir_models, "Talwana ClusteringModel.rds")
+f_notes    <- file.path(dir_data,   "Talwana Data WithNotes.rds")
+f_final    <- file.path(dir_data,   "Talwana Data Final.rds")
+f_ens      <- file.path(dir_models, "Talwana EnsembleModel.rds")
+```
+
+```{r theme}
+# Consistent green visual identity used for every chart
+pal <- list(dark = "#1B4332", mid = "#2D6A4F", forest = "#40916C",
+            soft = "#74C69D", light = "#95D5B2", pale = "#D8F3DC", grey = "#6C757D")
+theme_insure <- function(base_size = 12) {
+  theme_minimal(base_size = base_size) +
+    theme(plot.title = element_text(face = "bold", colour = pal$dark),
+          plot.subtitle = element_text(colour = pal$grey),
+          plot.caption = element_text(colour = pal$grey, hjust = 0, size = 9),
+          panel.grid.minor = element_blank(),
+          strip.text = element_text(face = "bold", colour = pal$dark),
+          legend.position = "bottom")
+}
+theme_set(theme_insure())
+
+# Save a ggplot into the correct milestone folder
+save_plot <- function(p, name, ms, w = 8, h = 5) {
+  ggplot2::ggsave(file.path(dir_vis, paste0("Milestone", ms), paste0(name, ".png")),
+                  plot = p, width = w, height = h, dpi = 150)
+  invisible(p)
+}
+res <- list()   # collects key numbers for the final summary
+```
+
+# Milestone 1: Data cleaning, validation and exploratory analysis
+
+## Task 1(a): Load the dataset and inspect structure (1 mark)
+
+**What / why.** `read.csv()` reads a CSV into a *data frame* (a table: rows = customers, columns = variables). I read **every column as text first** (`colClasses = "character"`) so that any non-numeric junk (for example `?`) stays visible instead of silently becoming `NA`.
+
+```{r load-raw}
+raw <- read.csv(csv_path, colClasses = "character", stringsAsFactors = FALSE, na.strings = character(0))
+head(raw)          # first 6 rows
+dim(raw)           # rows x columns
+str(raw)           # structure: column names and types
+```
+
+**Interpretation.** The file has `r nrow(raw)` rows and `r ncol(raw)` columns matching Table 1 of the paper (age, gender, bmi, no_of_children, smoker, region, charges). Because everything was read as text, all columns show as `chr`; the types are fixed during cleaning.
+
+## Task 1(b): Missing, invalid and duplicate values; cleaning (6 marks)
+
+**Strategy.** (1) find non-numeric tokens; (2) convert to numeric; (3) check duplicates; (4) check allowed ranges and codes; (5) treat missing values with a *justified* rule; (6) verify.
+
+```{r invalid-tokens}
+to_num <- function(x) suppressWarnings(as.numeric(x))
+
+# Which non-numeric tokens exist in each column?
+invalid_tokens <- lapply(raw, function(x) { bad <- x[is.na(to_num(x))]; if (length(bad)) table(bad) else NULL })
+invalid_tokens <- Filter(Negate(is.null), invalid_tokens)
+print(invalid_tokens)
+
+na_before <- sapply(raw, function(x) sum(is.na(to_num(x))))
+na_df <- data.frame(variable = names(na_before), n_missing = as.integer(na_before))
+knitr::kable(na_df, caption = "Table 1.1: Non-numeric / missing entries per column before cleaning")
+
+p_missing <- ggplot(na_df, aes(reorder(variable, n_missing), n_missing)) +
+  geom_col(fill = pal$forest) + geom_text(aes(label = n_missing), hjust = -0.2, colour = pal$dark) +
+  coord_flip() + expand_limits(y = max(na_df$n_missing) * 1.2 + 1) +
+  labs(title = "Missing / invalid entries by variable (before cleaning)", x = NULL, y = "Count",
+       caption = "Figure 1.1: Placeholders such as '?' were found only in some columns.")
+p_missing; save_plot(p_missing, "01_missing_values", 1)
+```
+
+```{r convert}
+# Convert text to numbers; '?' becomes NA, which R can then count and treat properly
+df <- as.data.frame(lapply(raw, to_num))
+names(df) <- names(raw)
+cat("Missing cells after conversion:", sum(is.na(df)), "\n")
+```
+
+**Duplicates.** Two rows identical in all seven columns, including `charges` to five decimal places, are practically impossible to occur by chance, so they are treated as duplicated records. Duplicates also matter for modelling: if identical rows fall into both the training and testing sets, test scores become over-optimistic (a form of **data leakage**).
+
+```{r duplicates}
+dup_n <- sum(duplicated(df))
+cat("Exact duplicate rows:", dup_n, "of", nrow(df), "(", round(100 * dup_n / nrow(df), 1), "% )\n")
+dup_rows <- df[duplicated(df) | duplicated(df, fromLast = TRUE), ]
+head(dup_rows[order(dup_rows$charges), ], 6)        # evidence: each appears at least twice
+df_nd <- df[!duplicated(df), ]                      # keep the first copy of each record
+cat("Rows after removing duplicates:", nrow(df_nd), "\n")
+```
+
+```{r validity-rules}
+# Validity rules (domain knowledge): list how many rows break each rule
+violations <- c(
+  "age outside 18-100"          = sum(df_nd$age < 18 | df_nd$age > 100, na.rm = TRUE),
+  "gender not in {1,2}"         = sum(!df_nd$gender %in% c(1, 2) & !is.na(df_nd$gender)),
+  "bmi outside 10-70"           = sum(df_nd$bmi < 10 | df_nd$bmi > 70, na.rm = TRUE),
+  "children < 0 or > 10"        = sum(df_nd$no_of_children < 0 | df_nd$no_of_children > 10, na.rm = TRUE),
+  "smoker not in {0,1}"         = sum(!df_nd$smoker %in% c(0, 1) & !is.na(df_nd$smoker)),
+  "region not in {1,2,3,4}"     = sum(!df_nd$region %in% 1:4 & !is.na(df_nd$region)),
+  "charges <= 0"                = sum(df_nd$charges <= 0, na.rm = TRUE))
+knitr::kable(data.frame(Rule = names(violations), Violations = as.integer(violations)),
+             caption = "Table 1.2: Domain validity checks (after de-duplication)")
+```
+
+**Missing-value treatment (justified).**
+
+* **age** (numeric): impute with the **median**, because age is a continuous measurement, only a handful of rows are affected, and the median is robust to skew.
+* **smoker** (binary, and the strongest cost driver): **do not impute.** Guessing a smoking status would inject invented information into the most important predictor, so these few rows are removed.
+* Any row breaking a validity rule above is removed (the table shows how many, if any).
+
+```{r treat-missing}
+n_before_na <- nrow(df_nd)
+age_na <- sum(is.na(df_nd$age)); smoker_na <- sum(is.na(df_nd$smoker))
+df_nd$age[is.na(df_nd$age)] <- round(median(df_nd$age, na.rm = TRUE))   # median imputation
+df_c <- df_nd[!is.na(df_nd$smoker), ]                                   # drop unknown smoking status
+df_c <- df_c[complete.cases(df_c), ]                                    # any other incomplete rows
+ok <- with(df_c, age >= 18 & age <= 100 & gender %in% 1:2 & bmi >= 10 & bmi <= 70 &
+             no_of_children >= 0 & no_of_children <= 10 & smoker %in% 0:1 &
+             region %in% 1:4 & charges > 0)
+df_c <- df_c[ok, ]
+# Correct data types: codes and counts are integers
+for (v in c("age", "gender", "no_of_children", "smoker", "region")) df_c[[v]] <- as.integer(df_c[[v]])
+rownames(df_c) <- NULL
+cat("Ages imputed:", age_na, "| Rows dropped for unknown smoker:", smoker_na,
+    "| Rows dropped for rule violations:", sum(!ok), "\n")
+```
+
+**Outliers.** Extreme BMI and charges values are checked with the 1.5 x IQR rule but are **kept**: very high charges are genuine and mainly belong to smokers; deleting them would remove exactly the high-cost customers the insurer cares about.
+
+```{r outliers}
+iqr_flags <- function(x) { q <- quantile(x, c(.25, .75)); i <- diff(q); sum(x < q[1] - 1.5 * i | x > q[2] + 1.5 * i) }
+knitr::kable(data.frame(variable = c("bmi", "charges", "age"),
+                        n_outliers = c(iqr_flags(df_c$bmi), iqr_flags(df_c$charges), iqr_flags(df_c$age))),
+             caption = "Table 1.3: Outliers by the 1.5 x IQR rule (retained, see text)")
+```
+
+**Before-and-after evidence and modelling readiness.**
+
+```{r before-after}
+quality <- data.frame(
+  Stage = c("Raw file", "After removing duplicates", "After missing/invalid treatment"),
+  Rows = c(nrow(df), nrow(df_nd), nrow(df_c)),
+  Missing_cells = c(sum(is.na(df)), sum(is.na(df_nd)), sum(is.na(df_c))),
+  Duplicate_rows = c(sum(duplicated(df)), sum(duplicated(df_nd)), sum(duplicated(df_c))))
+knitr::kable(quality, caption = "Table 1.4: Data quality summary, before and after cleaning")
+stopifnot(sum(is.na(df_c)) == 0, all(sapply(df_c, is.numeric)))
+res$rows_raw <- nrow(df); res$rows_clean <- nrow(df_c); res$dups <- dup_n
+```
+
+**Interpretation.** The raw file contained `r dup_n` duplicate rows (`r round(100*dup_n/nrow(df),1)`%) and a few `?` placeholders. After cleaning, `r nrow(df_c)` valid, unique customers remain with no missing values, so the dataset is suitable for modelling.
+
+## Task 1(c): Round charges to two decimal places (3 marks)
+
+```{r round}
+before_round <- head(df_c$charges, 5)
+df_c$charges <- round(df_c$charges, 2)
+head(df_c, 5)                                                    # required: first five rows
+data.frame(before = before_round, after = head(df_c$charges, 5)) # visible evidence of the change
+```
+
+**Why standardise precision?** Money is recorded in cents, so extra decimals are false precision. Rounding makes values consistent, tables easier to read and comparisons reproducible. Rounding was done *after* duplicate detection so no precision was lost when matching records.
+
+## Task 1(d): Save the cleaned dataset (2 marks)
+
+```{r save-data}
+saveRDS(df_c, f_data)                  # RDS keeps types exactly, unlike CSV
+ins <- readRDS(f_data)                 # reload to prove it works
+stopifnot(identical(ins, df_c))
+cat("Saved:", basename(f_data), "-", nrow(ins), "rows,", ncol(ins), "columns\n")
+```
+
+## Task 1(e) and 1(f): Statistical and visual analysis
+
+Categorical codes keep their original values in the saved file; labelled factors are created only for analysis and plotting.
+
+```{r labels}
+add_labels <- function(d) d %>% mutate(
+  gender_f = factor(gender, levels = 1:2, labels = c("Male", "Female")),   # ASSUMPTION: 1 = Male
+  smoker_f = factor(smoker, levels = 0:1, labels = c("Non-smoker", "Smoker")),
+  region_f = factor(region, levels = 1:4, labels = c("Northwest", "Northeast", "Southwest", "Southeast")))
+ins_l <- add_labels(ins)
+
+# Verify the smoker coding from the data instead of assuming it
+knitr::kable(ins %>% group_by(smoker) %>% summarise(n = n(), mean_charges = round(mean(charges), 2)),
+             caption = "Table 1.5: Coding check. The group coded 1 has far higher charges, consistent with 1 = smoker")
+```
+
+### Distribution of charges and summary statistics
+
+```{r descriptives}
+num_vars <- c("age", "bmi", "no_of_children", "charges")
+desc <- data.frame(Variable = num_vars,
+  Mean = sapply(ins[num_vars], mean), Median = sapply(ins[num_vars], median),
+  SD = sapply(ins[num_vars], sd), Min = sapply(ins[num_vars], min), Max = sapply(ins[num_vars], max))
+knitr::kable(desc, digits = 2, row.names = FALSE, caption = "Table 1.6: Summary statistics")
+
+p_hist <- ggplot(ins_l, aes(charges)) +
+  geom_histogram(bins = 40, fill = pal$forest, colour = "white") +
+  geom_vline(xintercept = median(ins$charges), colour = pal$dark, linetype = "dashed") +
+  scale_x_continuous(labels = scales::dollar) +
+  labs(title = "Distribution of annual insurance charges", x = "Annual charges (USD)", y = "Customers",
+       subtitle = "Dashed line = median",
+       caption = "Figure 1.2: Charges are right-skewed: most customers are cheap, a minority are very costly.")
+p_hist; save_plot(p_hist, "02_charges_histogram", 1)
+```
+
+```{r boxplots-outliers}
+p_out <- ins %>% select(age, bmi, no_of_children, charges) %>%
+  pivot_longer(everything(), names_to = "variable", values_to = "value") %>%
+  ggplot(aes(x = "", y = value)) + geom_boxplot(fill = pal$light, colour = pal$dark, outlier.colour = pal$dark) +
+  facet_wrap(~variable, scales = "free_y", nrow = 1) +
+  labs(title = "Outlier screening for numeric variables", x = NULL, y = "Value",
+       caption = "Figure 1.3: Points beyond the whiskers are outliers (kept; see Section 3).")
+p_out; save_plot(p_out, "03_outlier_boxplots", 1)
+```
+
+### (i) BMI versus charges
+
+```{r bmi-charges}
+p_bmi <- ggplot(ins_l, aes(bmi, charges)) +
+  geom_point(alpha = 0.45, colour = pal$forest, size = 1.7) +
+  geom_smooth(method = "lm", colour = pal$dark, fill = pal$light) +
+  scale_y_continuous(labels = scales::dollar) +
+  labs(title = "BMI versus annual insurance charges", x = "Body mass index (kg/m2)", y = "Annual charges (USD)",
+       caption = "Figure 1.4: Scatter plot with linear trend line and 95% confidence band.")
+p_bmi; save_plot(p_bmi, "04_bmi_vs_charges", 1)
+
+p_bmi2 <- ggplot(ins_l, aes(bmi, charges, colour = smoker_f)) + geom_point(alpha = 0.55, size = 1.7) +
+  scale_colour_manual(values = c("Non-smoker" = pal$soft, "Smoker" = pal$dark), name = NULL) +
+  scale_y_continuous(labels = scales::dollar) +
+  labs(title = "BMI versus charges, split by smoking status", x = "Body mass index (kg/m2)", y = "Annual charges (USD)",
+       caption = "Figure 1.5: The apparent BMI effect is concentrated among smokers.")
+p_bmi2; save_plot(p_bmi2, "05_bmi_vs_charges_by_smoker", 1)
+
+r_p <- cor(ins$bmi, ins$charges); r_s <- cor(ins$bmi, ins$charges, method = "spearman")
+ct <- cor.test(ins$bmi, ins$charges)
+bmi_fit <- lm(charges ~ bmi, data = ins)
+by_smoker_cor <- ins %>% group_by(smoker) %>% summarise(r = cor(bmi, charges), n = n())
+cat(sprintf("Pearson r = %.3f (95%% CI %.3f to %.3f, p = %.3g); Spearman rho = %.3f\n",
+            r_p, ct$conf.int[1], ct$conf.int[2], ct$p.value, r_s))
+cat(sprintf("Linear trend: each +1 BMI unit is associated with %+.0f USD in charges; R-squared = %.3f\n",
+            coef(bmi_fit)[2], summary(bmi_fit)$r.squared))
+knitr::kable(by_smoker_cor, digits = 3, caption = "Table 1.7: BMI-charges correlation within smoking groups")
+res$r_bmi <- r_p
+```
+
+**Interpretation.** BMI and charges have a positive but only `r ifelse(abs(r_p) < 0.3, "weak", "moderate")` association (Pearson r = `r round(r_p,3)`; BMI alone explains about `r round(100*summary(bmi_fit)$r.squared,1)`% of the variation in charges). Figure 1.5 and Table 1.7 show the relationship differs between smoking groups, which suggests that smoking status interacts with BMI. This is an association only: we cannot say BMI *causes* higher charges.
+
+### (ii) Smokers versus non-smokers
+
+A **box plot** is appropriate because it compares the *distribution* (median, spread and outliers) of a numeric variable across the groups of a categorical variable, and is robust to skewed money data.
+
+```{r smoker-box}
+p_smk <- ggplot(ins_l, aes(smoker_f, charges, fill = smoker_f)) +
+  geom_boxplot(outlier.alpha = 0.4, width = 0.55) + geom_jitter(width = 0.15, alpha = 0.12, size = 0.8) +
+  scale_fill_manual(values = c("Non-smoker" = pal$light, "Smoker" = pal$mid), guide = "none") +
+  scale_y_continuous(labels = scales::dollar) +
+  labs(title = "Annual charges: smokers versus non-smokers", x = NULL, y = "Annual charges (USD)",
+       caption = "Figure 1.6: Smokers' charges are centred far higher and spread much wider.")
+p_smk; save_plot(p_smk, "06_smoker_boxplot", 1)
+
+smk_tbl <- ins_l %>% group_by(smoker_f) %>%
+  summarise(n = n(), mean = mean(charges), median = median(charges), sd = sd(charges),
+            min = min(charges), max = max(charges), IQR = IQR(charges))
+knitr::kable(smk_tbl, digits = 0, caption = "Table 1.8: Charges by smoking status (USD)")
+tt <- t.test(charges ~ smoker_f, data = ins_l)        # Welch t-test (unequal variances)
+wt <- wilcox.test(charges ~ smoker_f, data = ins_l)   # rank-based check, robust to skew
+ratio <- smk_tbl$mean[2] / smk_tbl$mean[1]
+cat(sprintf("Welch t-test p = %.3g; Wilcoxon p = %.3g; smokers' mean is %.1f times non-smokers'\n",
+            tt$p.value, wt$p.value, ratio))
+res$smoker_ratio <- ratio; res$smoker_mean <- smk_tbl$mean[2]; res$nonsmoker_mean <- smk_tbl$mean[1]
+```
+
+**Interpretation.** Smokers pay on average about **`r round(ratio,1)` times** more (`r format(round(smk_tbl$mean[2]),big.mark=",")` vs `r format(round(smk_tbl$mean[1]),big.mark=",")` USD). Both tests give very small p-values, so the difference is very unlikely to be due to chance. The group distributions barely overlap in the middle, and smokers show a much wider spread. Again this describes association within this dataset, not proof of cause.
+
+### Correlation analysis (Task 1f)
+
+**Correlation** measures the strength and direction of a *linear* relationship between two numeric variables, from -1 to +1. Region is a nominal code (1-4), so a Pearson correlation of its code is meaningless and it is excluded from the heatmap; its effect is tested separately with ANOVA. Gender and smoker are 0/1-type indicators, for which Pearson correlation is the point-biserial correlation.
+
+```{r correlation}
+cor_vars <- c("age", "gender", "bmi", "no_of_children", "smoker", "charges")
+cm <- cor(ins[cor_vars])
+knitr::kable(round(cm, 3), caption = "Table 1.9: Correlation matrix")
+
+cm_long <- as.data.frame(as.table(cm)); names(cm_long) <- c("V1", "V2", "r")
+p_heat <- ggplot(cm_long, aes(V1, V2, fill = r)) + geom_tile(colour = "white") +
+  geom_text(aes(label = sprintf("%.2f", r)), colour = pal$dark, size = 3.6) +
+  scale_fill_gradient2(low = pal$grey, mid = "white", high = pal$mid, midpoint = 0, limits = c(-1, 1), name = "r") +
+  labs(title = "Correlation heatmap", x = NULL, y = NULL,
+       caption = "Figure 1.7: Darker green = stronger positive correlation. Smoker has the strongest link to charges.") +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1), panel.grid = element_blank())
+p_heat; save_plot(p_heat, "07_correlation_heatmap", 1)
+
+rank_tbl <- data.frame(variable = setdiff(cor_vars, "charges"), r_with_charges = cm[setdiff(cor_vars, "charges"), "charges"])
+rank_tbl <- rank_tbl[order(-abs(rank_tbl$r_with_charges)), ]
+knitr::kable(rank_tbl, digits = 3, row.names = FALSE, caption = "Table 1.10: Variables ranked by |r| with charges")
+
+aov_reg <- summary(aov(charges ~ factor(region), data = ins))[[1]]
+eta2 <- aov_reg$`Sum Sq`[1] / sum(aov_reg$`Sum Sq`)
+cat(sprintf("Region (ANOVA): p = %.3g, eta-squared = %.4f (share of charges variance linked to region)\n",
+            aov_reg$`Pr(>F)`[1], eta2))
+res$cor_rank <- rank_tbl
+```
+
+**Interpretation.** The strongest association with charges is **`r rank_tbl$variable[1]`** (r = `r round(rank_tbl$r_with_charges[1],2)`), followed by **`r rank_tbl$variable[2]`** (r = `r round(rank_tbl$r_with_charges[2],2)`) and **`r rank_tbl$variable[3]`** (r = `r round(rank_tbl$r_with_charges[3],2)`). Gender, children and region are only weakly related. Practically: smoking status is the most informative single attribute for estimating cost, so the insurer must record it reliably. Correlation captures only linear association and is not causation; confounding is possible (for example, age may relate to health conditions not in the data).
+
+# Milestone 2: Regression and classification modelling
+
+## Helper functions and the 80/20 split (Task 2c)
+
+**Why split first?** Models must be judged on data they never saw. I split once, with a fixed seed, and reuse the **same test rows for every model**. All preprocessing (scaling means/SDs, polynomial columns kept, the cost threshold) is learned from the **training rows only**, to prevent leakage.
+
+```{r m2-data}
+ins <- readRDS(f_data)                       # reload the saved cleaned dataset
+set.seed(2026)
+n <- nrow(ins)
+train_idx <- sample(seq_len(n), size = floor(0.8 * n))
+train <- ins[train_idx, ]
+test  <- ins[-train_idx, ]
+
+# Sanity checks that the split is valid and representative
+split_check <- data.frame(
+  Set = c("Full data", "Training", "Testing"),
+  Rows = c(n, nrow(train), nrow(test)),
+  Percent = round(100 * c(1, nrow(train) / n, nrow(test) / n), 1),
+  Mean_charges = round(c(mean(ins$charges), mean(train$charges), mean(test$charges)), 0),
+  Smoker_pct = round(100 * c(mean(ins$smoker), mean(train$smoker), mean(test$smoker)), 1))
+knitr::kable(split_check, caption = "Table 2.1: Train/test split sanity check")
+stopifnot(nrow(train) + nrow(test) == n, length(intersect(rownames(train), rownames(test))) == 0)
+cat("No row appears in both sets: split verified.\n")
+```
+
+```{r m2-helpers}
+# ---- Evaluation metrics ----
+r2   <- function(y, p) 1 - sum((y - p)^2) / sum((y - mean(y))^2)   # share of variance explained
+rmse <- function(y, p) sqrt(mean((y - p)^2))                        # typical error, in USD
+mae  <- function(y, p) mean(abs(y - p))
+
+# ---- A self-contained "scikit-learn style" pipeline for R ----
+# make_transformer(): returns a function that turns raw rows into model-ready numeric features:
+#   (1) one-hot code region, (2) STANDARD-SCALE continuous columns with TRAINING mean/SD,
+#   (3) optional polynomial expansion (squares + pairwise interactions), (4) keep fitted columns.
+# Everything it needs is stored inside the closure, so a saved model can be used in a fresh R session.
+make_transformer <- function(extra, cont, ctr, scl, degree, keep) {
+  force(extra); force(cont); force(ctr); force(scl); force(degree); force(keep)
+  function(d) {
+    X <- data.frame(age = d$age, bmi = d$bmi, children = d$no_of_children, smoker = d$smoker,
+                    gender_female = as.numeric(d$gender == 2),
+                    region_2 = as.numeric(d$region == 2), region_3 = as.numeric(d$region == 3),
+                    region_4 = as.numeric(d$region == 4))
+    for (e in extra) X[[e]] <- d[[e]]
+    for (cn in cont) X[[cn]] <- (X[[cn]] - ctr[[cn]]) / scl[[cn]]
+    if (degree >= 2) {
+      base_names <- names(X)
+      for (cn in cont) X[[paste0(cn, "^2")]] <- X[[cn]]^2
+      for (i in seq_len(length(base_names) - 1)) for (j in (i + 1):length(base_names))
+        X[[paste(base_names[i], base_names[j], sep = ":")]] <- X[[base_names[i]]] * X[[base_names[j]]]
+    }
+    if (!is.null(keep)) X <- X[, keep, drop = FALSE]
+    as.matrix(X)
+  }
+}
+make_predictor <- function(transformer, beta, intercept) {
+  force(transformer); force(beta); force(intercept)
+  function(newdata) as.numeric(intercept + transformer(newdata) %*% beta)
+}
+
+# fit_pipeline(): scale -> polynomial -> (linear | ridge) regression, all fitted on `train` only.
+# alpha_sk is the scikit-learn style penalty (e.g. 0.1). glmnet's lambda = alpha_sk / n_train (see Task 2d).
+fit_pipeline <- function(train, degree = 1, model = c("lm", "ridge"), alpha_sk = 0.1, extra = NULL) {
+  model <- match.arg(model)
+  y <- train$charges
+  X0 <- make_transformer(extra, character(0), NULL, NULL, 1, NULL)(train)           # raw features
+  cont <- colnames(X0)[apply(X0, 2, function(v) length(unique(v)) > 2)]             # scale only non-binary columns
+  ctr <- colMeans(X0[, cont, drop = FALSE]); scl <- apply(X0[, cont, drop = FALSE], 2, sd)
+  Xp <- make_transformer(extra, cont, ctr, scl, degree, NULL)(train)
+  Xp <- Xp[, apply(Xp, 2, sd) > 1e-8, drop = FALSE]                                 # drop constant columns
+  Xp <- Xp[, !duplicated(t(round(Xp, 10))), drop = FALSE]                           # drop duplicate columns
+  keep <- colnames(Xp)
+  tf <- make_transformer(extra, cont, ctr, scl, degree, keep)
+  if (model == "lm") {
+    fit <- lm.fit(cbind(1, Xp), y); b <- fit$coefficients; b[is.na(b)] <- 0         # aliased columns -> 0
+    intercept <- unname(b[1]); beta <- b[-1]; lam <- NA
+  } else {
+    lam <- alpha_sk / nrow(Xp)                                                       # sklearn alpha -> glmnet lambda
+    fit <- glmnet::glmnet(Xp, y, alpha = 0, lambda = lam, standardize = FALSE)       # alpha = 0 means RIDGE in glmnet
+    cf <- as.matrix(coef(fit))[, 1]; intercept <- unname(cf[1]); beta <- cf[-1]
+  }
+  names(beta) <- keep
+  structure(list(predict = make_predictor(tf, beta, intercept), transform = tf, beta = beta,
+                 intercept = intercept, degree = degree, model = model, alpha_sklearn = alpha_sk,
+                 lambda_glmnet = lam, n_features = length(keep), extra = extra),
+            class = "insure_pipeline")
+}
+predict_any <- function(m, newdata) {
+  if (is.list(m) && is.function(m$predict)) m$predict(newdata) else as.numeric(predict(m, newdata))
+}
+strip_env <- function(m) {   # keep saved lm/glm/rpart objects small and portable
+  if (!is.null(m$terms)) attr(m$terms, ".Environment") <- globalenv()
+  if (!is.null(m$formula) && inherits(m$formula, "formula")) environment(m$formula) <- globalenv()
+  m
+}
+eval_reg <- function(name, m, train, test) {
+  data.frame(Model = name,
+             Train_R2 = r2(train$charges, predict_any(m, train)), Test_R2 = r2(test$charges, predict_any(m, test)),
+             Test_RMSE = rmse(test$charges, predict_any(m, test)), Test_MAE = mae(test$charges, predict_any(m, test)))
+}
+```
+
+> **Concept: pipeline.** A pipeline chains steps (scale -> expand -> fit) so that exactly the same transformations learned on training data are applied to any new data. The function `fit_pipeline()` is the R equivalent of scikit-learn's `Pipeline([StandardScaler, PolynomialFeatures, LinearRegression])`.
+
+## Task 2(a): Simple and multiple linear regression (4 marks)
+
+**What is R-squared?** The proportion of the variation in charges explained by the model (0 = nothing, 1 = everything). **Model 1** uses smoker alone. **Model 2** uses the other numeric variables that are correlated with charges (|r| >= 0.05 in the *training* data; region is excluded from this screen because it is a nominal code).
+
+```{r m2a}
+cand <- c("age", "gender", "bmi", "no_of_children", "smoker")
+cors_tr <- sapply(cand, function(v) cor(train[[v]], train$charges))
+sel_vars <- names(cors_tr)[abs(cors_tr) >= 0.05]
+print(round(cors_tr, 3)); cat("Variables used in Model 2:", paste(sel_vars, collapse = ", "), "\n")
+
+m1 <- lm(charges ~ smoker, data = train)
+m2 <- lm(reformulate(sel_vars, response = "charges"), data = train)
+tab_a <- rbind(eval_reg("Model 1: smoker only", m1, train, test),
+               eval_reg("Model 2: multiple regression", m2, train, test))
+tab_a$Adj_R2_train <- c(summary(m1)$adj.r.squared, summary(m2)$adj.r.squared)
+knitr::kable(tab_a, digits = 4, caption = "Table 2.2: Simple vs multiple linear regression")
+summary(m2)$coefficients %>% round(2)
+```
+
+**Interpretation.** Smoking status alone gives R-squared = `r round(tab_a$Train_R2[1],3)` (train) / `r round(tab_a$Test_R2[1],3)` (test); adding the other correlated variables raises it to `r round(tab_a$Train_R2[2],3)` / `r round(tab_a$Test_R2[2],3)`. Two points follow: (1) a single binary variable already explains most of what the full model explains, which shows how dominant smoking status is; (2) extra predictors add explanatory power (age and BMI carry independent information) but with diminishing returns. Training R-squared never decreases when predictors are added, so the adjusted and **test** R-squared are the fairer comparison.
+
+## Task 2(b): The scaling + polynomial + linear regression pipeline (3 marks)
+
+```{r m2b}
+pipe_lm <- fit_pipeline(train, degree = 2, model = "lm")
+cat("Features after scaling + degree-2 expansion:", pipe_lm$n_features, "\n")
+head(sort(abs(pipe_lm$beta), decreasing = TRUE), 8) %>% round(1)
+eval_reg("Pipeline: scale + poly2 + lm", pipe_lm, train, test)
+```
+
+**How it works.** (1) Continuous predictors (age, BMI, children) are standardised with the *training* mean and SD; (2) squares of continuous variables and all pairwise interactions are added (for example `smoker:bmi`, which lets BMI matter more for smokers); (3) ordinary least squares is fitted. The test data goes through the *same stored* transformer, never refitted, so there is no leakage. Scaling does not change plain least-squares predictions but is essential before regularisation (next task).
+
+## Task 2(d): Ridge regression (3 marks)
+
+**Regularisation.** Ordinary least squares can chase noise when predictors are many or correlated (overfitting). **Ridge** adds a penalty on the size of the coefficients, shrinking them toward zero, which reduces variance at the cost of a little bias.
+
+**Parameterisation (important).** The exam's alpha = 0.1 is the *scikit-learn* penalty. In R's `glmnet`, `alpha` means something different (the mix between Ridge and Lasso): **`alpha = 0` is pure Ridge**, and the penalty strength is `lambda`. Because glmnet minimises RSS/(2n) + lambda x (1/2)||beta||^2 while scikit-learn minimises RSS + alpha x ||beta||^2, the conversion is **lambda = alpha_sklearn / n_train**. The code below uses `alpha = 0` and `lambda = 0.1 / n_train`, and a closed-form check confirms it matches textbook Ridge.
+
+```{r m2d}
+ridge1 <- fit_pipeline(train, degree = 1, model = "ridge", alpha_sk = 0.1)
+cat(sprintf("n_train = %d -> glmnet lambda = %.3g (alpha = 0 = Ridge)\n", nrow(train), ridge1$lambda_glmnet))
+
+# Closed-form check: beta = (X'X + alpha I)^-1 X'y on centred data
+Xtr <- ridge1$transform(train); Xc <- scale(Xtr, scale = FALSE); yc <- train$charges - mean(train$charges)
+beta_cf <- solve(crossprod(Xc) + 0.1 * diag(ncol(Xc)), crossprod(Xc, yc))
+max_diff <- max(abs(as.numeric(beta_cf) - as.numeric(ridge1$beta)))
+cat("Largest coefficient difference, glmnet vs closed-form Ridge:", signif(max_diff, 3), "\n")
+eval_reg("Ridge (degree 1, alpha = 0.1)", ridge1, train, test)
+```
+
+`r if (max_diff < 1) "The glmnet fit and the closed-form Ridge agree to within a negligible difference (relative to coefficients in the thousands), so the implementation represents Ridge with the exam's penalty correctly." else "The two fits differ noticeably; re-check the lambda conversion before trusting the Ridge results."`
+
+## Task 2(e): Degree-2 polynomial Ridge regression (3 marks)
+
+```{r m2e}
+ridge2 <- fit_pipeline(train, degree = 2, model = "ridge", alpha_sk = 0.1)
+cat("Number of features:", ridge2$n_features, "(degree 1 had", ridge1$n_features, ")\n")
+tab_e <- rbind(eval_reg("Ridge (degree 1)", ridge1, train, test), eval_reg("Ridge (degree 2)", ridge2, train, test))
+knitr::kable(tab_e, digits = 4, caption = "Table 2.3: Effect of the degree-2 polynomial transformation")
+```
+
+**Interpretation.** Compare the **test** R-squared: degree 1 = `r round(tab_e$Test_R2[1],4)`, degree 2 = `r round(tab_e$Test_R2[2],4)`. `r if (tab_e$Test_R2[2] > tab_e$Test_R2[1]) "The polynomial transformation improved test performance: curvature and interactions (notably smoker with BMI) are real structure that a straight-line model misses." else "The polynomial transformation did not improve test performance: the extra features did not add generalisable signal."` A large train-test gap would signal overfitting.
+
+## Task 2(f): High-cost vs low-cost classification (3 marks)
+
+**Threshold.** Charges are right-skewed, so the **median** (robust to extreme values) is used. It splits customers into two equal-sized classes, which keeps accuracy meaningful. To avoid leakage the threshold is computed from the **training** set only and then applied to both sets. `charges` is then excluded from the predictors, because it defines the target.
+
+```{r m2f-setup}
+thr <- median(train$charges)
+cat("High-cost threshold (training median): USD", format(thr, big.mark = ","), "\n")
+cls_df <- function(d, thr, extra = NULL) {
+  out <- data.frame(high = factor(ifelse(d$charges > thr, "High-cost", "Low-cost"), levels = c("Low-cost", "High-cost")),
+    age = d$age, bmi = d$bmi, children = d$no_of_children,
+    smoker = factor(d$smoker, levels = 0:1, labels = c("No", "Yes")),
+    gender = factor(d$gender, levels = 1:2, labels = c("Male", "Female")),
+    region = factor(d$region, levels = 1:4, labels = c("NW", "NE", "SW", "SE")))
+  for (e in extra) out[[e]] <- d[[e]]
+  out
+}
+ctr_df <- cls_df(train, thr); cte_df <- cls_df(test, thr)
+print(table(Train = ctr_df$high)); print(table(Test = cte_df$high))
+
+cls_metrics <- function(actual, pred, positive = "High-cost") {
+  tp <- sum(actual == positive & pred == positive); fp <- sum(actual != positive & pred == positive)
+  fn <- sum(actual == positive & pred != positive); tn <- sum(actual != positive & pred != positive)
+  precision <- tp / (tp + fp); recall <- tp / (tp + fn)
+  list(tp = tp, fp = fp, fn = fn, tn = tn, precision = precision, recall = recall,
+       f1 = 2 * precision * recall / (precision + recall), accuracy = (tp + tn) / length(actual))
+}
+class_report <- function(actual, pred) {
+  rows <- lapply(c("Low-cost", "High-cost"), function(cl) { m <- cls_metrics(actual, pred, cl)
+    data.frame(Class = cl, Precision = m$precision, Recall = m$recall, F1 = m$f1, Support = sum(actual == cl)) })
+  rep <- do.call(rbind, rows)
+  rbind(rep, data.frame(Class = "Macro average", Precision = mean(rep$Precision), Recall = mean(rep$Recall),
+                        F1 = mean(rep$F1), Support = sum(rep$Support)))
+}
+```
+
+```{r m2f-fit}
+# Model A: logistic regression (probabilities, threshold 0.5)
+logit <- glm(high ~ ., data = ctr_df, family = binomial)
+pred_logit <- factor(ifelse(predict(logit, cte_df, type = "response") > 0.5, "High-cost", "Low-cost"),
+                     levels = c("Low-cost", "High-cost"))
+# Model B: decision tree (for comparison)
+tree <- rpart::rpart(high ~ ., data = ctr_df, method = "class", control = rpart::rpart.control(cp = 0.005))
+pred_tree <- predict(tree, cte_df, type = "class")
+
+show_cls <- function(name, pred) {
+  cat("\n=====", name, "=====\nConfusion matrix (rows = actual, columns = predicted)\n")
+  print(table(Actual = cte_df$high, Predicted = pred))
+  print(knitr::kable(class_report(cte_df$high, pred), digits = 3, caption = paste("Classification report:", name)))
+}
+show_cls("Logistic regression", pred_logit)
+show_cls("Decision tree", pred_tree)
+```
+
+```{r m2f-compare}
+cls_tab <- do.call(rbind, lapply(list("Logistic regression" = pred_logit, "Decision tree" = pred_tree), function(p) {
+  m <- cls_metrics(cte_df$high, p); data.frame(Accuracy = m$accuracy, Precision = m$precision, Recall = m$recall, F1 = m$f1) }))
+cls_tab$Model <- rownames(cls_tab); rownames(cls_tab) <- NULL; cls_tab <- cls_tab[, c("Model", "Accuracy", "Precision", "Recall", "F1")]
+knitr::kable(cls_tab, digits = 3, caption = "Table 2.4: Classification models on the test set (positive class = High-cost)")
+
+cm_plot_df <- as.data.frame(table(Actual = cte_df$high, Predicted = pred_logit))
+p_cm <- ggplot(cm_plot_df, aes(Predicted, Actual, fill = Freq)) + geom_tile(colour = "white") +
+  geom_text(aes(label = Freq), size = 6, colour = pal$dark) +
+  scale_fill_gradient(low = pal$pale, high = pal$soft, guide = "none") +
+  labs(title = "Confusion matrix: logistic regression (test set)", x = "Predicted class", y = "Actual class",
+       caption = "Figure 2.1: Diagonal cells are correct predictions.")
+p_cm; save_plot(p_cm, "04_confusion_matrix", 2, 6, 4.5)
+```
+
+> **Metrics in plain words.** *Accuracy* = share of all customers classified correctly. *Precision* = of those flagged high-cost, how many really are. *Recall* = of all truly high-cost customers, how many were found. *F1* = the harmonic mean of precision and recall (low if either is low).
+
+**Interpretation.** Logistic regression reaches accuracy `r round(cls_tab$Accuracy[1],3)`, precision `r round(cls_tab$Precision[1],3)`, recall `r round(cls_tab$Recall[1],3)` and F1 `r round(cls_tab$F1[1],3)`; the decision tree reaches F1 `r round(cls_tab$F1[2],3)`. Errors sit mostly near the median threshold, where customers' charges are almost identical, so these borderline cases are inherently hard. For underwriting, recall matters when missing a costly customer is expensive; precision matters when a false flag triggers extra scrutiny.
+
+## Task 2(g): Compare all models and save the best (2 marks)
+
+```{r m2g}
+pipe_fitters <- function(extra = NULL) list(
+  "Linear (all predictors)"      = function(d) fit_pipeline(d, 1, "lm", extra = extra),
+  "Pipeline: scale+poly2+lm"     = function(d) fit_pipeline(d, 2, "lm", extra = extra),
+  "Ridge (degree 1)"             = function(d) fit_pipeline(d, 1, "ridge", 0.1, extra = extra),
+  "Ridge (degree 2)"             = function(d) fit_pipeline(d, 2, "ridge", 0.1, extra = extra))
+reg_fitters <- c(list("Model 1: smoker only" = function(d) lm(charges ~ smoker, data = d),
+                      "Model 2: multiple regression" = function(d) lm(reformulate(sel_vars, "charges"), data = d)),
+                 pipe_fitters(NULL))
+reg_models <- lapply(reg_fitters, function(f) f(train))             # fit every model on the SAME training data
+reg_tab <- do.call(rbind, lapply(names(reg_models), function(nm) eval_reg(nm, reg_models[[nm]], train, test)))
+reg_tab$Gap_Train_minus_Test_R2 <- reg_tab$Train_R2 - reg_tab$Test_R2
+knitr::kable(reg_tab, digits = 4, row.names = FALSE, caption = "Table 2.5: All regression models (same 80/20 split)")
+
+best_reg_name <- reg_tab$Model[which.min(reg_tab$Test_RMSE)]       # judged on TEST error, not training score
+cat("Best regression model (lowest test RMSE):", best_reg_name, "\n")
+best_reg <- reg_models[[best_reg_name]]
+res$reg_tab <- reg_tab; res$best_reg_name <- best_reg_name
+
+# Chart: training vs testing R-squared
+p_reg_cmp <- reg_tab %>% select(Model, Train_R2, Test_R2) %>% pivot_longer(-Model, names_to = "Set", values_to = "R2") %>%
+  mutate(Set = recode(Set, Train_R2 = "Training", Test_R2 = "Testing"), Model = factor(Model, levels = rev(reg_tab$Model))) %>%
+  ggplot(aes(Model, R2, fill = Set)) + geom_col(position = position_dodge(width = 0.8), width = 0.7) +
+  geom_text(aes(label = sprintf("%.3f", R2)), position = position_dodge(width = 0.8), hjust = -0.1, size = 3, colour = pal$dark) +
+  coord_flip(ylim = c(0, 1.08)) + scale_fill_manual(values = c(Training = pal$light, Testing = pal$dark), name = NULL) +
+  labs(title = "Regression models: R-squared on training vs testing data", x = NULL, y = "R-squared",
+       caption = "Figure 2.2: Selection is based on the testing bars; a large gap would indicate overfitting.")
+p_reg_cmp; save_plot(p_reg_cmp, "01_regression_comparison", 2, 9, 5)
+```
+
+```{r m2g-diagnostics, fig.height=4.5, fig.width=10}
+# Actual vs predicted and residual diagnostics for the best regression model (test set)
+pr <- predict_any(best_reg, test); resid_df <- data.frame(actual = test$charges, pred = pr, resid = test$charges - pr)
+p_avp <- ggplot(resid_df, aes(actual, pred)) + geom_point(alpha = 0.5, colour = pal$forest) +
+  geom_abline(slope = 1, intercept = 0, colour = pal$dark, linetype = "dashed") +
+  scale_x_continuous(labels = scales::dollar) + scale_y_continuous(labels = scales::dollar) +
+  labs(title = "Actual vs predicted charges", x = "Actual (USD)", y = "Predicted (USD)",
+       caption = "Figure 2.3: Dashed line = perfect prediction.")
+p_res <- ggplot(resid_df, aes(pred, resid)) + geom_point(alpha = 0.5, colour = pal$forest) + geom_hline(yintercept = 0, colour = pal$dark) +
+  geom_smooth(se = FALSE, colour = pal$mid, method = "loess", formula = y ~ x) +
+  scale_x_continuous(labels = scales::dollar) +
+  labs(title = "Residuals vs fitted", x = "Predicted (USD)", y = "Residual (USD)",
+       caption = "Figure 2.4: Patterns or funnels signal systematic error.")
+p_qq <- ggplot(resid_df, aes(sample = resid)) + stat_qq(colour = pal$forest, alpha = 0.6) + stat_qq_line(colour = pal$dark) +
+  labs(title = "Normal Q-Q plot of residuals", x = "Theoretical quantiles", y = "Sample quantiles",
+       caption = "Figure 2.5: Departure from the line = non-normal errors.")
+g_diag <- gridExtra::arrangeGrob(p_avp, p_res, p_qq, ncol = 3)
+grid::grid.draw(g_diag)
+ggplot2::ggsave(file.path(dir_vis, "Milestone2", "02_actual_vs_predicted_residuals.png"), g_diag, width = 14, height = 4.8, dpi = 150)
+cat(sprintf("Residual mean = %.1f USD; residual SD = %.0f USD; test RMSE = %.0f; test MAE = %.0f\n",
+            mean(resid_df$resid), sd(resid_df$resid), rmse(resid_df$actual, resid_df$pred), mae(resid_df$actual, resid_df$pred)))
+```
+
+**Residual interpretation.** Residuals should scatter randomly around zero. Curvature or a widening funnel in Figure 2.4 means the model systematically mis-estimates some customers (typically the very expensive smokers) and that error size grows with predicted cost (heteroscedasticity). Use the plots above to judge which of these applies to the final model.
+
+```{r m2g-importance}
+# Permutation importance: how much does test RMSE rise when one variable is shuffled?
+perm_importance <- function(model, test, vars, nrep = 20) {
+  base <- rmse(test$charges, predict_any(model, test)); set.seed(2026)
+  sapply(vars, function(v) mean(replicate(nrep, { t2 <- test; t2[[v]] <- sample(t2[[v]])
+    rmse(test$charges, predict_any(model, t2)) })) - base)
+}
+imp_reg <- perm_importance(best_reg, test, c("age", "gender", "bmi", "no_of_children", "smoker", "region"))
+imp_df <- data.frame(variable = names(imp_reg), increase_in_RMSE = as.numeric(imp_reg)) %>% arrange(increase_in_RMSE)
+p_imp <- ggplot(imp_df, aes(reorder(variable, increase_in_RMSE), increase_in_RMSE)) + geom_col(fill = pal$mid) + coord_flip() +
+  labs(title = paste("Permutation importance:", best_reg_name), x = NULL, y = "Increase in test RMSE (USD) when shuffled",
+       caption = "Figure 2.6: Importance shows predictive reliance, not causal effect.")
+p_imp; save_plot(p_imp, "03_feature_importance", 2)
+```
+
+**Cross-validation (stability check).** One split can be lucky or unlucky. 5-fold cross-validation repeats the train/validate process five times on the training data and reports the average, giving evidence of how stable each model is.
+
+```{r m2g-cv}
+cv_reg <- function(fitter, data, k = 5, seed = 2026) {
+  set.seed(seed); folds <- sample(rep(seq_len(k), length.out = nrow(data)))
+  out <- sapply(seq_len(k), function(i) { m <- fitter(data[folds != i, ]); va <- data[folds == i, ]; p <- predict_any(m, va)
+    c(rmse = rmse(va$charges, p), r2 = r2(va$charges, p)) })
+  c(CV_RMSE = mean(out["rmse", ]), CV_RMSE_SD = sd(out["rmse", ]), CV_R2 = mean(out["r2", ]))
+}
+cv_tab <- do.call(rbind, lapply(names(reg_fitters), function(nm) data.frame(Model = nm, t(cv_reg(reg_fitters[[nm]], train)))))
+knitr::kable(cv_tab, digits = 3, row.names = FALSE, caption = "Table 2.6: 5-fold cross-validation on the training data")
+res$cv_tab <- cv_tab
+```
+
+```{r m2g-save}
+# Save the best regression model (a fitted object carrying its own preprocessing) and the best classifier
+reg_obj <- if (inherits(best_reg, "lm")) strip_env(best_reg) else best_reg
+saveRDS(reg_obj, f_reg)
+
+best_cls_name <- cls_tab$Model[which.max(cls_tab$F1)]
+best_cls_model <- if (best_cls_name == "Logistic regression") strip_env(logit) else strip_env(tree)
+make_cls_predictor <- function(model, type, thr) {   # self-contained predictor: raw rows -> class / probability
+  force(model); force(type); force(thr)
+  function(newdata, what = c("class", "prob")) {
+    what <- match.arg(what)
+    d <- data.frame(age = newdata$age, bmi = newdata$bmi, children = newdata$no_of_children,
+                    smoker = factor(newdata$smoker, levels = 0:1, labels = c("No", "Yes")),
+                    gender = factor(newdata$gender, levels = 1:2, labels = c("Male", "Female")),
+                    region = factor(newdata$region, levels = 1:4, labels = c("NW", "NE", "SW", "SE")))
+    prob <- if (type == "logistic") as.numeric(predict(model, d, type = "response"))
+            else { requireNamespace("rpart", quietly = TRUE); as.numeric(predict(model, d, type = "prob")[, "High-cost"]) }
+    if (what == "prob") prob else factor(ifelse(prob > 0.5, "High-cost", "Low-cost"), levels = c("Low-cost", "High-cost"))
+  }
+}
+cls_obj <- list(model = best_cls_model, type = ifelse(best_cls_name == "Logistic regression", "logistic", "tree"),
+                threshold_usd = thr, positive_class = "High-cost", name = best_cls_name,
+                predict = make_cls_predictor(best_cls_model, ifelse(best_cls_name == "Logistic regression", "logistic", "tree"), thr))
+saveRDS(cls_obj, f_cls)
+
+# Prove both saved files reload and predict
+chk_reg <- readRDS(f_reg); chk_cls <- readRDS(f_cls)
+cat("Reloaded regression model predictions (first 3 test rows):", round(predict_any(chk_reg, test[1:3, ]), 2), "\n")
+cat("Same as in-session predictions:", isTRUE(all.equal(predict_any(chk_reg, test), predict_any(best_reg, test))), "\n")
+print(chk_cls$predict(test[1:5, ]))
+res$cls_tab <- cls_tab; res$best_cls_name <- best_cls_name
+```
+
+**Model selection.** The best regression model is **`r best_reg_name`** (lowest test RMSE = `r round(min(reg_tab$Test_RMSE),0)` USD, test R-squared = `r round(reg_tab$Test_R2[which.min(reg_tab$Test_RMSE)],4)`). It was chosen on *testing* performance and backed by cross-validation, not on training score. The best classifier is **`r best_cls_name`** (highest test F1). Differences between models arise because the cost structure is non-linear: a straight-line model cannot capture the extra penalty of smoking combined with high BMI, whereas interaction/polynomial features can, and ridge shrinkage keeps the larger feature set from overfitting.
+
+# Milestone 3: Unsupervised learning and clustering
+
+## Task 3(a): Feature selection and scaling (2 marks)
+
+**Why scaling?** K-means and hierarchical clustering group customers by **Euclidean distance**. Charges are in the thousands while age is in tens and smoker is 0/1, so without scaling charges would dominate every distance and the other variables would be ignored. Standardising (z-scores: mean 0, SD 1) puts all features on equal footing.
+
+**Features chosen:** age, BMI, smoker (a 0/1 indicator, legitimate to scale and use in distance) and charges (the cost dimension that defines "risk pools"). **Excluded:** gender, region and number of children, because they are category codes or small counts, and treating codes such as region 1-4 as measurements on a continuous scale would invent a false ordering. Note that charges is an *outcome* variable: the clusters are therefore descriptive cost segments, not something to feed back into charge prediction.
+
+```{r m3a}
+ins <- readRDS(f_data)
+clust_vars <- c("age", "bmi", "smoker", "charges")
+Xc_raw <- ins[, clust_vars]
+c_center <- colMeans(Xc_raw); c_scale <- apply(Xc_raw, 2, sd)
+Xs <- scale(Xc_raw, center = c_center, scale = c_scale)
+knitr::kable(data.frame(variable = clust_vars, mean_before = round(c_center, 2), sd_before = round(c_scale, 2),
+                        mean_after = round(colMeans(Xs), 3), sd_after = round(apply(Xs, 2, sd), 3)),
+             row.names = FALSE, caption = "Table 3.1: Features before and after scaling")
+```
+
+## Task 3(b): Choosing the number of clusters (4 marks)
+
+* **Elbow method:** plot the total within-cluster sum of squares (WSS) for k = 1..10; WSS always falls as k grows, so look for the "elbow" where gains flatten.
+* **Silhouette score:** for each customer, compares closeness to its own cluster with closeness to the nearest other cluster (-1 to 1; higher is better). The average silhouette is computed for k = 2..10.
+
+```{r m3b}
+set.seed(2026)
+ks <- 1:10
+wss <- sapply(ks, function(k) kmeans(Xs, centers = k, nstart = 25, iter.max = 100)$tot.withinss)
+dist_mat <- dist(Xs)
+sil <- sapply(2:10, function(k) { set.seed(2026); km_k <- kmeans(Xs, centers = k, nstart = 25, iter.max = 100)
+  mean(cluster::silhouette(km_k$cluster, dist_mat)[, 3]) })
+k_tab <- data.frame(k = ks, WSS = wss, WSS_drop_pct = c(NA, round(100 * (head(wss, -1) - tail(wss, -1)) / head(wss, -1), 1)),
+                    Avg_silhouette = c(NA, sil))
+knitr::kable(k_tab, digits = 3, caption = "Table 3.2: Elbow and silhouette results by k")
+
+p_elbow <- ggplot(k_tab, aes(k, WSS)) + geom_line(colour = pal$mid, linewidth = 1) + geom_point(colour = pal$dark, size = 3) +
+  scale_x_continuous(breaks = ks) +
+  labs(title = "Elbow method", x = "Number of clusters k", y = "Total within-cluster sum of squares",
+       caption = "Figure 3.1: Look for the k after which the curve flattens.")
+p_sil <- ggplot(k_tab[-1, ], aes(k, Avg_silhouette)) + geom_line(colour = pal$mid, linewidth = 1) + geom_point(colour = pal$dark, size = 3) +
+  scale_x_continuous(breaks = 2:10) +
+  labs(title = "Average silhouette score", x = "Number of clusters k", y = "Average silhouette width",
+       caption = "Figure 3.2: Higher = better-separated clusters.")
+g_k <- gridExtra::arrangeGrob(p_elbow, p_sil, ncol = 2); grid::grid.draw(g_k)
+ggplot2::ggsave(file.path(dir_vis, "Milestone3", "01_elbow_silhouette.png"), g_k, width = 12, height = 4.5, dpi = 150)
+```
+
+```{r m3b-choose}
+k_sil_all <- (2:10)[which.max(sil)]
+cat("k with the highest average silhouette overall:", k_sil_all, "\n")
+# With these four features, k = 2 simply separates smokers from non-smokers (this is checked in the
+# k = 2 profile below). The insurer needs risk pools that go BEYOND the smoking flag, so the final k
+# is the best silhouette among k = 3..8, a business-justified restriction that is stated openly.
+k_range <- 3:8
+k_final <- k_range[which.max(sil[k_range - 1])]       # sil[] is indexed by k - 1 (it starts at k = 2)
+cat("Selected k (best silhouette for k = 3..8):", k_final, "\n")
+km2 <- { set.seed(2026); kmeans(Xs, centers = 2, nstart = 25) }
+k2_check <- data.frame(cluster = 1:2, n = km2$size, smoking_rate_pct = tapply(Xc_raw$smoker, km2$cluster, mean) * 100,
+                       mean_charges = tapply(Xc_raw$charges, km2$cluster, mean))
+knitr::kable(k2_check, digits = 1, caption = "Table 3.2b: What k = 2 gives (checks whether it only restates smoking status)")
+```
+
+**Decision.** The overall silhouette optimum is k = `r k_sil_all`. Table 3.2b shows that a two-cluster solution is essentially "smokers vs non-smokers", which the insurer already knows from Milestone 1. Because the purpose of this milestone is to find risk pools *beyond* a single flag (for example high-BMI smokers), the final k is the best silhouette among k = 3 to 8, which is **k = `r k_final`**, consistent with the elbow table. The silhouette for the chosen k is `r round(sil[k_final - 1], 3)` compared with `r round(max(sil), 3)` at the overall optimum, so the loss in cluster separation is small relative to the gain in interpretability.
+
+## Task 3(c): Fit and profile the clusters (6 marks)
+
+```{r m3c}
+set.seed(2026)
+km <- kmeans(Xs, centers = k_final, nstart = 50, iter.max = 100)    # nstart = 50 random starts, best kept
+ins_c <- ins; ins_c$cluster <- factor(km$cluster)
+
+profile <- ins_c %>% group_by(cluster) %>%
+  summarise(n = n(), pct = round(100 * n() / nrow(ins_c), 1), mean_charges = mean(charges),
+            smoking_rate = 100 * mean(smoker), mean_bmi = mean(bmi), mean_age = mean(age), mean_children = mean(no_of_children),
+            .groups = "drop") %>%
+  mutate(cost_tier = case_when(rank(-mean_charges) == 1 ~ "Highest-cost", rank(mean_charges) == 1 ~ "Lowest-cost", TRUE ~ "Mid-cost"),
+         smoke_tag = ifelse(smoking_rate >= 50, "smokers", "mostly non-smokers"),
+         bmi_tag = ifelse(mean_bmi >= 30, "higher BMI", "lower BMI"),
+         label = paste0("C", cluster, ": ", cost_tier, ", ", smoke_tag))
+knitr::kable(profile %>% select(Cluster = cluster, Customers = n, `% of base` = pct, `Mean charges (USD)` = mean_charges,
+                                `Smoking rate (%)` = smoking_rate, `Mean BMI` = mean_bmi, `Mean age` = mean_age,
+                                `Mean children` = mean_children, Segment = label),
+             digits = 1, caption = "Table 3.3: Cluster profiles (k-means)")
+
+# Hierarchical clustering (Ward) as an independent cross-check
+hc <- hclust(dist_mat, method = "ward.D2"); hc_cl <- cutree(hc, k = k_final)
+print(table(KMeans = km$cluster, Hierarchical = hc_cl))
+cat("Average silhouette: k-means =", round(mean(cluster::silhouette(km$cluster, dist_mat)[, 3]), 3),
+    "| hierarchical =", round(mean(cluster::silhouette(hc_cl, dist_mat)[, 3]), 3), "\n")
+png(file.path(dir_vis, "Milestone3", "05_dendrogram.png"), width = 1100, height = 600, res = 120)
+plot(hc, labels = FALSE, hang = -1, main = "Hierarchical clustering (Ward) dendrogram", xlab = "", sub = "")
+rect.hclust(hc, k = k_final, border = pal$mid); invisible(dev.off())
+plot(hc, labels = FALSE, hang = -1, main = "Figure 3.3: Hierarchical clustering (Ward) dendrogram", xlab = "", sub = "")
+rect.hclust(hc, k = k_final, border = pal$mid)
+```
+
+**Method note.** K-means is the primary model (it is saved and used for labelling); hierarchical clustering is a cross-check. If the contingency table shows most customers falling in matching groups, the segmentation is stable across methods.
+
+## Task 3(d): Visualise the clusters (3 marks)
+
+```{r m3d}
+ord <- profile$cluster[order(-profile$mean_charges)]                       # darkest green = highest cost
+cl_cols <- setNames(colorRampPalette(c(pal$dark, pal$soft))(k_final), as.character(ord))
+ins_c$cluster_label <- profile$label[match(as.character(ins_c$cluster), as.character(profile$cluster))]
+lab_cols <- setNames(cl_cols[as.character(profile$cluster)], profile$label)
+shape_vals <- setNames(rep(c(16, 17, 15, 18, 3, 4, 8, 7, 9, 10), length.out = k_final), profile$label)
+
+p_clu <- ggplot(ins_c, aes(bmi, charges, colour = cluster_label, shape = cluster_label)) + geom_point(alpha = 0.7, size = 2) +
+  scale_colour_manual(values = lab_cols, name = "Cluster") + scale_shape_manual(values = shape_vals, name = "Cluster") +
+  scale_y_continuous(labels = scales::dollar) + guides(colour = guide_legend(nrow = 2)) +
+  labs(title = "Customer clusters: BMI versus annual charges", x = "Body mass index (kg/m2)", y = "Annual charges (USD)",
+       caption = "Figure 3.4: Clusters separate mainly by smoking status and charge level; BMI refines the split among smokers.")
+p_clu; save_plot(p_clu, "02_cluster_scatter_bmi_charges", 3, 9, 5.5)
+
+p_size <- ggplot(profile, aes(reorder(label, -n), n, fill = label)) + geom_col(width = 0.65) +
+  geom_text(aes(label = paste0(n, " (", pct, "%)")), vjust = -0.4, colour = pal$dark, size = 3.5) +
+  scale_fill_manual(values = lab_cols, guide = "none") + expand_limits(y = max(profile$n) * 1.12) +
+  labs(title = "Cluster sizes", x = NULL, y = "Customers", caption = "Figure 3.5: Number of customers per cluster.") +
+  theme(axis.text.x = element_text(size = 8))
+p_cavg <- ggplot(profile, aes(reorder(label, -mean_charges), mean_charges, fill = label)) + geom_col(width = 0.65) +
+  geom_text(aes(label = scales::dollar(round(mean_charges))), vjust = -0.4, colour = pal$dark, size = 3.5) +
+  scale_fill_manual(values = lab_cols, guide = "none") + scale_y_continuous(labels = scales::dollar) + expand_limits(y = max(profile$mean_charges) * 1.12) +
+  labs(title = "Average charges by cluster", x = NULL, y = "Mean annual charges (USD)", caption = "Figure 3.6: Average charges per cluster.") +
+  theme(axis.text.x = element_text(size = 8))
+g_cs <- gridExtra::arrangeGrob(p_size, p_cavg, ncol = 2); grid::grid.draw(g_cs)
+ggplot2::ggsave(file.path(dir_vis, "Milestone3", "03_cluster_size_and_average_charges.png"), g_cs, width = 13, height = 5, dpi = 150)
+
+p_prof <- profile %>% select(label, `Smoking rate (%)` = smoking_rate, `Mean BMI` = mean_bmi, `Mean age` = mean_age) %>%
+  pivot_longer(-label, names_to = "metric", values_to = "value") %>%
+  ggplot(aes(label, value, fill = label)) + geom_col(width = 0.65) + facet_wrap(~metric, scales = "free_y", nrow = 1) +
+  scale_fill_manual(values = lab_cols, guide = "none") +
+  labs(title = "Cluster profiling: smoking rate, BMI and age", x = NULL, y = NULL,
+       caption = "Figure 3.7: What distinguishes each cluster.") +
+  theme(axis.text.x = element_text(angle = 40, hjust = 1, size = 8))
+p_prof; save_plot(p_prof, "04_cluster_profile_bars", 3, 11, 5)
+p_clu_charge <- p_cavg   # reused in the final dashboard
+```
+
+**Interpretation.** In Figure 3.4 the clusters form distinct bands of charges. Cluster membership is driven mainly by smoking status and charge level (the two strongest differentiators in Table 3.3), with age and BMI separating sub-groups.
+
+## Task 3(e): Save clustering results (2 marks)
+
+```{r m3e-save}
+ins_clustered <- ins_c %>% select(-cluster_label)       # keep original columns + new `cluster` column
+saveRDS(ins_clustered, f_clustd)                         # Talwana Data Clustered.rds
+
+make_assigner <- function(centers, ctr, scl, vars) {     # assign NEW customers to the nearest centroid
+  force(centers); force(ctr); force(scl); force(vars)
+  function(newdata) {
+    Z <- scale(as.matrix(newdata[, vars, drop = FALSE]), center = ctr[vars], scale = scl[vars])
+    d <- sapply(seq_len(nrow(centers)), function(i) rowSums(sweep(Z, 2, centers[i, ])^2))
+    if (is.null(dim(d))) d <- matrix(d, nrow = nrow(Z))
+    max.col(-d, ties.method = "first")
+  }
+}
+cluster_obj <- list(kmeans = km, k = k_final, features = clust_vars, center = c_center, scale = c_scale,
+                    profile = profile, hclust = hc, silhouette_by_k = k_tab,
+                    assign = make_assigner(km$centers, c_center, c_scale, clust_vars))
+saveRDS(cluster_obj, f_clustm)
+
+# Verify: reload and re-assign customers; results must equal the stored memberships
+chk <- readRDS(f_clustm)
+cat("Re-assignment matches stored clusters:", all(chk$assign(ins[1:200, ]) == as.integer(ins_clustered$cluster[1:200])), "\n")
+stopifnot(file.exists(f_clustd), "cluster" %in% names(readRDS(f_clustd)))
+```
+
+## Task 3(f): The highest-cost / highest-risk segment (3 marks)
+
+```{r m3f}
+top <- profile[which.max(profile$mean_charges), ]
+low <- profile[which.min(profile$mean_charges), ]
+cat(sprintf("Highest-cost cluster: %s\n  customers = %d (%.1f%%), mean charges = %s USD, smoking rate = %.1f%%, mean BMI = %.1f, mean age = %.1f\n",
+            top$label, top$n, top$pct, format(round(top$mean_charges), big.mark = ","), top$smoking_rate, top$mean_bmi, top$mean_age))
+cat(sprintf("Lowest-cost cluster:  %s (mean charges %s USD)\n", low$label, format(round(low$mean_charges), big.mark = ",")))
+res$top_cluster <- top; res$profile <- profile; res$k_final <- k_final
+```
+
+**Discussion.** The highest-cost segment is identified from the actual profiles (not from its cluster number): **`r top$label`**, with mean charges of about **`r format(round(top$mean_charges), big.mark=",")` USD** versus `r format(round(low$mean_charges), big.mark=",")` USD in the cheapest cluster. It is characterised by a smoking rate of `r round(top$smoking_rate,0)`%, mean BMI `r round(top$mean_bmi,1)` and mean age `r round(top$mean_age,1)`. For the insurer this supports **segmented pricing tiers** and **targeted wellness or cessation programmes** aimed at this pool. Caution: "high-cost" is a financial label, not a medical diagnosis. These customers are expensive in this dataset, which does not prove they are medically riskier, and the clusters use charges themselves, so they describe cost patterns rather than predict them.
+
+# Milestone 4: Text mining and feature engineering
+
+## Task 4(a): Generate free-text intake notes (5 marks)
+
+**Text mining** turns unstructured text into numbers a model can use. Here the structured columns are converted to short notes (a simulation of real intake notes). **The notes contain no new information:** they are generated from the existing columns. That is the key limitation to remember in Task 4(e).
+
+Each attribute has at least two phrasings, and four sentence templates vary the structure:
+
+| Attribute | Phrasing 1 | Phrasing 2 |
+|---|---|---|
+| Age | 34-year-old | aged 34 |
+| Gender | male / female | man / woman |
+| Smoking | smoker / non-smoker | tobacco user / non-tobacco user (also "who smokes", "who does not use tobacco") |
+| BMI | BMI of 29.4 | body mass index of 29.4 |
+| Children | two children | parent of two children / two dependent children |
+| Region | from the northeast | residing in the northeastern region |
+
+```{r m4a}
+ins_c2 <- readRDS(f_clustd)                         # reload Milestone 3 output
+make_note <- function(age, gender, bmi, children, smoker, region) {
+  pick <- function(x) x[sample.int(length(x), 1)]
+  num_words <- c("no", "one", "two", "three", "four", "five")
+  nw <- if (children <= 5) num_words[children + 1] else as.character(children)
+  region_short <- c("northwest", "northeast", "southwest", "southeast")[region]
+  region_adj <- c("northwestern", "northeastern", "southwestern", "southeastern")[region]
+  age_adj <- paste0(age, "-year-old")
+  g_adj  <- if (gender == 1) "male" else "female"            # ASSUMPTION: 1 = Male
+  g_noun <- if (gender == 1) "man" else "woman"
+  s_noun   <- if (smoker == 1) pick(c("smoker", "tobacco user")) else pick(c("non-smoker", "non-tobacco user"))
+  s_clause <- if (smoker == 1) pick(c("who smokes", "who uses tobacco")) else pick(c("who does not smoke", "who does not use tobacco"))
+  reg_from <- pick(c(paste("from the", region_short), paste("residing in the", region_adj, "region")))
+  bmi_txt <- paste(pick(c("BMI of", "body mass index of")), as.character(bmi))
+  kids_and <- if (children == 0) pick(c("no children", "no dependent children")) else if (children == 1)
+    pick(c("one child", "one dependent child")) else pick(c(paste(nw, "children"), paste(nw, "dependent children")))
+  kids_list <- if (children == 0) pick(c("no children", "childless")) else if (children == 1)
+    pick(c("one child", "parent of one child")) else pick(c(paste(nw, "children"), paste("parent of", nw, "children")))
+  switch(sample.int(4, 1),
+    paste0(age_adj, " ", g_adj, " ", s_noun, " ", reg_from, " with a ", bmi_txt, " and ", kids_and, "."),
+    paste0("Aged ", age, ", ", g_adj, " ", s_noun, ", ", reg_from, ", ", bmi_txt, ", ", kids_list, "."),
+    paste0(age_adj, " ", g_noun, " ", s_clause, ", ", reg_from, ", with a ", bmi_txt, " and ", kids_and, "."),
+    paste0("Patient is a ", g_noun, " aged ", age, " ", s_clause, "; ", bmi_txt, "; ", reg_from, "; ", kids_list, "."))
+}
+set.seed(2026)                                       # makes the random wording reproducible
+ins_n <- ins_c2
+ins_n$intake_note <- vapply(seq_len(nrow(ins_n)), function(i)
+  make_note(ins_n$age[i], ins_n$gender[i], ins_n$bmi[i], ins_n$no_of_children[i], ins_n$smoker[i], ins_n$region[i]), character(1))
+stopifnot(!anyNA(ins_n$intake_note), nrow(ins_n) == nrow(ins_c2))
+print(head(ins_n$intake_note, 8))
+cat("Distinct notes:", length(unique(ins_n$intake_note)), "of", nrow(ins_n), "\n")
+saveRDS(ins_n, f_notes)                              # Talwana Data WithNotes.rds
+```
+
+## Task 4(b): Text cleaning (4 marks)
+
+| Step | What it does | Why |
+|---|---|---|
+| **Tokenisation** | splits text into words (tokens) | words are the units we count |
+| **Lower-casing** | "Smoker" and "smoker" become identical | avoids counting one word twice |
+| **Punctuation removal** | removes `.` `,` `;` `-` | symbols carry no meaning here |
+| **Stopword removal** | drops very common words (the, of, with, from...) | they dominate counts but say little |
+| **Stemming** | chops words to a root ("smokes" -> "smoke") | merges word variants |
+
+**Domain protection.** The standard stopword list contains *no*, *not* and *nor*; removing them would turn "does not smoke" into "smoke" and flip the meaning, so they are **kept**. Smoking terms (smoker, tobacco, smoke) are not stopwords and stay.
+
+**Stemming vs lemmatisation.** A *stemmer* applies crude suffix-cutting rules and can produce non-words ("residing" -> "resid"). A *lemmatiser* uses vocabulary and grammar to return a real dictionary form ("children" -> "child", "residing" -> "reside"). Stemming is faster and simpler; lemmatisation is more accurate. Porter/Snowball stemming (`SnowballC`) is used here.
+
+```{r m4b}
+stop_words <- setdiff(tm::stopwords("english"), c("no", "not", "nor"))   # keep negations
+clean_note <- function(x) {
+  x <- tolower(x)                                  # 1. lower-case
+  x <- gsub("-", " ", x, fixed = TRUE)             #    hyphens become spaces ("34-year-old" -> "34 year old")
+  x <- gsub("[[:punct:]]", " ", x)                 # 2. remove punctuation
+  tok <- strsplit(trimws(gsub("\\s+", " ", x)), " ", fixed = TRUE)[[1]]   # 3. tokenise
+  tok <- tok[!tok %in% stop_words]                 # 4. remove stopwords
+  paste(SnowballC::wordStem(tok, language = "english"), collapse = " ")   # 5. stem
+}
+# Stage-by-stage demonstration on one note
+ex <- ins_n$intake_note[1]
+s1 <- tolower(ex); s2 <- gsub("[[:punct:]]", " ", gsub("-", " ", s1, fixed = TRUE)); s2 <- trimws(gsub("\\s+", " ", s2))
+tok <- strsplit(s2, " ", fixed = TRUE)[[1]]; tok_ns <- tok[!tok %in% stop_words]
+demo <- data.frame(Stage = c("Original", "Lower-cased", "Punctuation removed", "Tokens (first 12)", "Stopwords removed", "Stemmed (final)"),
+                   Result = c(ex, s1, s2, paste(head(tok, 12), collapse = " | "), paste(tok_ns, collapse = " "), clean_note(ex)))
+knitr::kable(demo, caption = "Table 4.1: Before-and-after text cleaning on one intake note")
+
+ins_n$clean_note <- vapply(ins_n$intake_note, clean_note, character(1), USE.NAMES = FALSE)
+head(ins_n[, c("intake_note", "clean_note")], 4)
+
+# Optional lemmatisation demonstration (only if the 'textstem' package is installed)
+if (requireNamespace("textstem", quietly = TRUE)) {
+  print(textstem::lemmatize_strings(c("children residing smokes", "parents using tobacco")))
+} else cat("(textstem not installed: lemmatisation shown conceptually above; stemming is used in the pipeline.)\n")
+```
+
+## Task 4(c): Word frequencies and word clouds (4 marks)
+
+Numeric tokens (age, BMI digits) are excluded from the frequency analysis because they are unique values, not vocabulary.
+
+```{r m4c-freq}
+term_freq <- function(idx) { tk <- unlist(strsplit(ins_n$clean_note[idx], " ", fixed = TRUE)); tk <- tk[!grepl("^[0-9]+$", tk)]; sort(table(tk), decreasing = TRUE) }
+smk <- which(ins_n$smoker == 1); non <- which(ins_n$smoker == 0)
+f_smk <- term_freq(smk); f_non <- term_freq(non)
+top_smk <- head(f_smk, 12); top_non <- head(f_non, 12)       # take the top 12 of EACH group first (vocabularies differ in size)
+knitr::kable(data.frame(Smokers = paste0(names(top_smk), " (", as.integer(top_smk), ")"),
+                        Non_smokers = paste0(names(top_non), " (", as.integer(top_non), ")")),
+             caption = "Table 4.2: Top 12 terms (frequency) by smoking status")
+```
+
+```{r m4c-clouds, fig.width=11, fig.height=5.5}
+draw_cloud <- function(freq, title) {
+  par(mar = c(0, 0, 2, 0))
+  wordcloud::wordcloud(names(freq), as.numeric(freq), min.freq = 1, max.words = 60, random.order = FALSE, rot.per = 0.15,
+                       scale = c(4, 0.7), colors = c(pal$light, pal$soft, pal$forest, pal$mid, pal$dark))
+  title(main = title, col.main = pal$dark, font.main = 2)
+}
+set.seed(2026)
+png(file.path(dir_vis, "Milestone4", "02_wordclouds_smoker_vs_nonsmoker.png"), width = 1500, height = 750, res = 130)
+par(mfrow = c(1, 2)); draw_cloud(f_smk, "Smokers"); draw_cloud(f_non, "Non-smokers"); invisible(dev.off())
+set.seed(2026); par(mfrow = c(1, 2)); draw_cloud(f_smk, "Smokers"); draw_cloud(f_non, "Non-smokers"); par(mfrow = c(1, 1))
+```
+
+*Figure 4.1: Word clouds of cleaned intake notes for smokers (left) and non-smokers (right). Larger words occur more often.*
+
+```{r m4c-regions, fig.width=11, fig.height=8}
+reg_names <- c("Northwest", "Northeast", "Southwest", "Southeast")
+set.seed(2026)
+png(file.path(dir_vis, "Milestone4", "03_wordclouds_by_region.png"), width = 1500, height = 1100, res = 130)
+par(mfrow = c(2, 2)); for (r in 1:4) draw_cloud(term_freq(which(ins_n$region == r)), reg_names[r]); invisible(dev.off())
+set.seed(2026); par(mfrow = c(2, 2)); for (r in 1:4) draw_cloud(term_freq(which(ins_n$region == r)), reg_names[r]); par(mfrow = c(1, 1))
+```
+
+*Figure 4.2: Word clouds by region.*
+
+```{r m4c-diff, fig.width=9, fig.height=5.5}
+# Which terms distinguish the groups? Compare the share of notes containing each term.
+toks <- lapply(strsplit(ins_n$clean_note, " ", fixed = TRUE), function(t) unique(t[!grepl("^[0-9]+$", t)]))
+vocab <- sort(unique(unlist(toks)))
+share <- function(idx) as.numeric(table(factor(unlist(toks[idx]), levels = vocab))) / length(idx)
+diff_df <- data.frame(term = vocab, smokers = share(smk), nonsmokers = share(non)) %>% mutate(diff = smokers - nonsmokers) %>%
+  arrange(desc(abs(diff))) %>% head(12)
+p_wdiff <- ggplot(diff_df, aes(reorder(term, diff), diff, fill = diff > 0)) + geom_col() + coord_flip() +
+  scale_fill_manual(values = c("TRUE" = pal$dark, "FALSE" = pal$soft), labels = c("More in non-smoker notes", "More in smoker notes"), name = NULL) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(title = "Terms that distinguish smoker and non-smoker notes", x = NULL, y = "Difference in share of notes containing the term",
+       caption = "Figure 4.3: Positive = more common in smokers' notes.")
+p_wdiff; save_plot(p_wdiff, "04_word_frequency_difference", 4)
+print(diff_df %>% mutate(across(c(smokers, nonsmokers, diff), ~ round(.x, 3))))
+```
+
+**Interpretation.** Words that describe every customer (*children*, *BMI*, *region*, *year*, *old*) dominate both clouds because the generator uses them in nearly every note: frequency here reflects the **template**, not importance. The discriminating terms are the smoking vocabulary (*smoker*, *tobacco*, *smoke*, *user*) and the negation *non*/*not* in non-smoker notes. This only shows that the notes faithfully repeat the smoking column; it is **not** evidence about medical causation, and no new information appears in the clouds.
+
+## Task 4(d): Feature extraction from the text (4 marks)
+
+Features are extracted **from the note text with regular expressions** (not copied from the structured columns), and then *validated* against the originals.
+
+| Feature | How it is extracted | Numeric representation | Usefulness |
+|---|---|---|---|
+| `text_smoker_flag` | detects *smok* / *tobacco*, but treats *non-smoker*, *non-tobacco*, *does not smoke*, *does not use tobacco* as negation | 1 = smoker, 0 = not | direct smoking signal from narratives |
+| `text_bmi_value` | regex captures the number after "BMI of" / "body mass index of" | numeric | recovers BMI from free text |
+| `text_bmi_cat_code` | WHO category of the extracted BMI: 1 under (<18.5), 2 normal, 3 over (25-29.9), 4 obese (>=30) | ordinal 1-4 | clinically meaningful non-linear BMI bands |
+| `text_obese_flag` | extracted category is obese | 0/1 | the obesity threshold |
+| `text_children`, `text_age`, `text_region` | number words / digits / region words | numeric | validation of extraction |
+
+```{r m4d}
+lc <- tolower(ins_n$intake_note)
+neg <- grepl("non[- ]?(smoker|tobacco)|does not (smoke|use tobacco)", lc)
+pos <- grepl("smok|tobacco", lc)
+ins_f <- ins_n
+ins_f$text_smoker_flag <- as.integer(pos & !neg)
+ins_f$text_bmi_value <- suppressWarnings(as.numeric(sub(".*(?:bmi|body mass index) of ([0-9]+(?:\\.[0-9]+)?).*", "\\1", lc, perl = TRUE)))
+ins_f$text_bmi_cat <- cut(ins_f$text_bmi_value, breaks = c(-Inf, 18.5, 25, 30, Inf), right = FALSE,
+                          labels = c("underweight", "normal", "overweight", "obese"))
+ins_f$text_bmi_cat_code <- as.integer(ins_f$text_bmi_cat)
+ins_f$text_obese_flag <- as.integer(ins_f$text_bmi_cat == "obese")
+kid_word <- sub(".*\\b(no|one|two|three|four|five) (?:dependent )?child.*", "\\1", lc, perl = TRUE)
+ins_f$text_children <- ifelse(grepl("childless", lc), 0L, match(kid_word, c("no", "one", "two", "three", "four", "five")) - 1L)
+ins_f$text_age <- suppressWarnings(as.numeric(ifelse(grepl("-year-old", lc), sub(".*?([0-9]+)-year-old.*", "\\1", lc, perl = TRUE),
+                                                     sub(".*aged ([0-9]+).*", "\\1", lc, perl = TRUE))))
+regs <- c("northwest", "northeast", "southwest", "southeast")
+ins_f$text_region <- unname(sapply(lc, function(s) which(vapply(regs, grepl, logical(1), x = s))[1]))
+
+# Validation: do extracted features match the structured columns?
+bmi_cat_true <- cut(ins_f$bmi, breaks = c(-Inf, 18.5, 25, 30, Inf), right = FALSE, labels = c("underweight", "normal", "overweight", "obese"))
+valid <- data.frame(Feature = c("text_smoker_flag vs smoker", "text_bmi_value vs bmi", "text_bmi_cat vs BMI band from bmi",
+                                "text_children vs no_of_children", "text_age vs age", "text_region vs region"),
+  Agreement_pct = round(100 * c(mean(ins_f$text_smoker_flag == ins_f$smoker), mean(abs(ins_f$text_bmi_value - ins_f$bmi) < 1e-9),
+                                mean(as.character(ins_f$text_bmi_cat) == as.character(bmi_cat_true)),
+                                mean(ins_f$text_children == ins_f$no_of_children), mean(ins_f$text_age == ins_f$age),
+                                mean(ins_f$text_region == ins_f$region)), 2))
+knitr::kable(valid, caption = "Table 4.3: Extraction accuracy against the original structured columns")
+print(table(text_bmi_cat = ins_f$text_bmi_cat))
+stopifnot(nrow(ins_f) == nrow(ins_n))
+saveRDS(ins_f, f_final)                                 # Talwana Data Final.rds
+cat("Saved", basename(f_final), "with", ncol(ins_f), "columns\n")
+```
+
+The features are **merged back** by adding columns to the same data frame row by row (row order is preserved), then saved as the Final dataset. The accuracy table checks that the extraction worked: 100% agreement means nothing was lost in the text round-trip, **and** it also shows that the text contains exactly what the structured data contained.
+
+## Task 4(e): Re-evaluating the Milestone 2 models with text features (3 marks)
+
+The **same split** (`train_idx`) and the **same metrics** are used, so results are directly comparable. New predictors: `text_smoker_flag`, `text_bmi_cat_code`, `text_obese_flag`.
+
+```{r m4e}
+fin <- readRDS(f_final)
+stopifnot(nrow(fin) == nrow(ins), isTRUE(all.equal(fin$charges, ins$charges)))     # same rows, same order
+train_f <- fin[train_idx, ]; test_f <- fin[-train_idx, ]
+txt_feats <- c("text_smoker_flag", "text_bmi_cat_code", "text_obese_flag")
+cat("Correlation of text_smoker_flag with smoker:", cor(fin$text_smoker_flag, fin$smoker), "\n")
+cat("Correlation of text_bmi_cat_code with bmi:", round(cor(fin$text_bmi_cat_code, fin$bmi), 3), "\n")
+
+fitters_txt <- pipe_fitters(txt_feats)
+reg_txt <- do.call(rbind, lapply(names(fitters_txt), function(nm) eval_reg(nm, fitters_txt[[nm]](train_f), train_f, test_f)))
+base_rows <- reg_tab[reg_tab$Model %in% names(fitters_txt), ]
+cmp_reg <- data.frame(Model = base_rows$Model, Test_R2_structured = base_rows$Test_R2, Test_R2_with_text = reg_txt$Test_R2[match(base_rows$Model, reg_txt$Model)],
+                      RMSE_structured = base_rows$Test_RMSE, RMSE_with_text = reg_txt$Test_RMSE[match(base_rows$Model, reg_txt$Model)])
+cmp_reg$Delta_RMSE <- cmp_reg$RMSE_with_text - cmp_reg$RMSE_structured
+knitr::kable(cmp_reg, digits = 4, caption = "Table 4.4: Regression, structured features only vs with text-derived features")
+
+# Classification with text features (same threshold, same split)
+ctr_t <- cls_df(train_f, thr, txt_feats); cte_t <- cls_df(test_f, thr, txt_feats)
+logit_t <- glm(high ~ ., data = ctr_t, family = binomial)
+cat("Aliased (redundant) coefficients in the text-augmented logistic model:", sum(is.na(coef(logit_t))), "-", paste(names(coef(logit_t))[is.na(coef(logit_t))], collapse = ", "), "\n")
+pred_logit_t <- factor(ifelse(suppressWarnings(predict(logit_t, cte_t, type = "response")) > 0.5, "High-cost", "Low-cost"), levels = c("Low-cost", "High-cost"))
+tree_t <- rpart::rpart(high ~ ., data = ctr_t, method = "class", control = rpart::rpart.control(cp = 0.005))
+pred_tree_t <- predict(tree_t, cte_t, type = "class")
+cls_txt <- do.call(rbind, lapply(list("Logistic regression" = pred_logit_t, "Decision tree" = pred_tree_t), function(p) {
+  m <- cls_metrics(cte_t$high, p); data.frame(Accuracy_text = m$accuracy, F1_text = m$f1) }))
+cls_txt$Model <- rownames(cls_txt)
+cmp_cls <- merge(cls_tab[, c("Model", "Accuracy", "F1")], cls_txt, by = "Model")
+names(cmp_cls)[2:3] <- c("Accuracy_structured", "F1_structured")
+knitr::kable(cmp_cls, digits = 4, row.names = FALSE, caption = "Table 4.5: Classification, structured vs with text-derived features")
+res$cmp_reg <- cmp_reg; res$cmp_cls <- cmp_cls; res$text_valid <- valid
+
+p_text_effect <- cmp_reg %>% select(Model, Structured = RMSE_structured, `With text features` = RMSE_with_text) %>%
+  pivot_longer(-Model, names_to = "Features", values_to = "RMSE") %>%
+  ggplot(aes(Model, RMSE, fill = Features)) + geom_col(position = position_dodge(0.8), width = 0.7) +
+  scale_fill_manual(values = c(Structured = pal$light, `With text features` = pal$dark), name = NULL) +
+  coord_cartesian(ylim = c(min(cmp_reg$RMSE_structured, cmp_reg$RMSE_with_text) * 0.9, NA)) +
+  labs(title = "Effect of text-derived features on test RMSE", x = NULL, y = "Test RMSE (USD, lower is better)",
+       caption = "Figure 4.4: Little or no change means the text added no genuinely new information.") +
+  theme(axis.text.x = element_text(angle = 20, hjust = 1))
+p_text_effect; save_plot(p_text_effect, "05_text_feature_effect", 4, 9, 5)
+```
+
+**Interpretation (read this carefully for your defence).** The effect depends on the model type. For the two *linear-in-features* models (linear and Ridge degree 1) test RMSE moved by only `r round(cmp_reg$Delta_RMSE[cmp_reg$Model == "Ridge (degree 1)"], 1)` USD (essentially no change). For the two *polynomial* models it fell by about `r round(-cmp_reg$Delta_RMSE[cmp_reg$Model == "Ridge (degree 2)"], 0)` USD (test R-squared from `r round(cmp_reg$Test_R2_structured[cmp_reg$Model == "Ridge (degree 2)"], 3)` to `r round(cmp_reg$Test_R2_with_text[cmp_reg$Model == "Ridge (degree 2)"], 3)`). Classification metrics did not change.
+
+*Why?* (1) `text_smoker_flag` is an **exact copy** of `smoker` (correlation = `r cor(fin$text_smoker_flag, fin$smoker)`), so it adds nothing; it is removed as a duplicate column or shows as an aliased coefficient. (2) `text_bmi_cat_code` and `text_obese_flag` are **deterministic functions of BMI**. They contain no information that BMI did not already hold, but they encode a *threshold* (BMI >= 30). Insurance costs jump at that threshold, especially for smokers, and a smooth polynomial in BMI approximates a step badly. Giving the polynomial models the step directly (and its interaction with smoking) is a form of **feature engineering**: the same information, re-expressed in a more useful form. A linear model without interactions cannot exploit it, hence no gain there. (3) Because the notes were generated from the same columns, they contain **no independent medical information**. The improvement therefore shows the value of a good *representation*, not that text supplied new knowledge. Real intake notes (symptoms, history, medication) could carry genuinely new signal; this simulation cannot show that.
+
+# Milestone 5: Ensemble learning
+
+## Task 5(a): Select the prediction target (1 mark)
+
+```{r m5a}
+fin <- readRDS(f_final)
+stopifnot(nrow(fin) == nrow(ins))
+train5 <- fin[train_idx, ]; test5 <- fin[-train_idx, ]    # the SAME split used throughout
+cat("Rows (train/test):", nrow(train5), "/", nrow(test5), "\n")
+```
+
+**Selected target: Option 1, the regression target, annual insurance charges.** Reasons: (1) charges is continuous, so R-squared, RMSE and MAE give finer comparison than a single accuracy figure; (2) turning charges into a median-split class discards information, particularly the size of the extreme costs the insurer worries about; (3) Milestone 2 already provides a strong single-model baseline (`r best_reg_name`, test R-squared = `r round(reg_tab$Test_R2[which.min(reg_tab$Test_RMSE)],3)`) on exactly this target and split.
+
+**Predictors:** the six structured variables (age, BMI, children, smoker, gender, region). The text features were shown in Milestone 4 to be redundant, and the cluster label is excluded because it was built using `charges` (including it would leak the target).
+
+## Task 5(b): Bagging ensemble (5 marks)
+
+**How bagging works.** *Bootstrap aggregating*: (1) draw many bootstrap samples (random samples with replacement) of the training data; (2) grow a full, deep decision tree on each (each tree alone has high variance); (3) **average** all trees' predictions. Averaging many different high-variance trees cancels out their individual noise, so **variance falls** while bias stays low. Trees are trained independently and can run in parallel. Implementation: `randomForest` with `mtry` = the number of predictors uses *all* predictors at every split, which is exactly **bagged decision trees**. A true random forest (extra) additionally samples a random subset of predictors at each split to decorrelate the trees.
+
+```{r m5b}
+ens_x <- function(d) data.frame(age = d$age, bmi = d$bmi, children = d$no_of_children,
+                                smoker = factor(d$smoker, levels = 0:1), gender = factor(d$gender, levels = 1:2),
+                                region = factor(d$region, levels = 1:4))
+ens_train <- cbind(charges = train5$charges, ens_x(train5)); ens_test <- ens_x(test5)
+p_vars <- ncol(ens_train) - 1
+
+set.seed(2026)
+bag <- randomForest::randomForest(charges ~ ., data = ens_train, ntree = 500, mtry = p_vars, importance = TRUE)   # bagged trees
+set.seed(2026)
+rf  <- randomForest::randomForest(charges ~ ., data = ens_train, ntree = 500, importance = TRUE)                   # random forest (extra)
+print(bag)
+
+eval_gen <- function(name, p_train, p_test) data.frame(Model = name,
+  Train_R2 = r2(train5$charges, p_train), Test_R2 = r2(test5$charges, p_test),
+  Test_RMSE = rmse(test5$charges, p_test), Test_MAE = mae(test5$charges, p_test))
+ev_bag <- eval_gen("Bagging (bagged trees)", predict(bag, ens_x(train5)), predict(bag, ens_test))
+ev_rf  <- eval_gen("Random forest (extra)", predict(rf, ens_x(train5)), predict(rf, ens_test))
+cat(sprintf("Out-of-bag R-squared (bagging): %.4f\n", bag$rsq[length(bag$rsq)]))
+knitr::kable(rbind(ev_bag, ev_rf), digits = 4, caption = "Table 5.1: Bagging-type ensembles")
+```
+
+## Task 5(c): Boosting ensemble (5 marks)
+
+**How boosting works.** Boosting builds trees **sequentially**. Tree 1 makes a rough prediction; tree 2 is trained on the *errors (residuals)* of tree 1; tree 3 on what is still wrong, and so on. Each new small tree is added with a small weight (the **shrinkage / learning rate**) so the model improves gradually. Unlike bagging, which cuts *variance* by averaging independent deep trees, boosting mainly cuts *bias* by correcting mistakes step by step, and can overfit if run too long, so the number of trees is chosen by cross-validation. Implementation: Gradient Boosting Machine (`gbm`).
+
+```{r m5c}
+set.seed(2026)
+gb <- gbm::gbm(charges ~ ., data = ens_train, distribution = "gaussian", n.trees = 2000, interaction.depth = 3,
+               shrinkage = 0.02, n.minobsinnode = 10, bag.fraction = 0.7, cv.folds = 5, n.cores = 1, verbose = FALSE)
+best_iter <- gbm::gbm.perf(gb, method = "cv", plot.it = FALSE)       # tree count that minimises CV error
+cat("Optimal number of trees (5-fold CV):", best_iter, "of 2000\n")
+ev_gb <- eval_gen("Boosting (gradient boosting)", predict(gb, ens_x(train5), n.trees = best_iter), predict(gb, ens_test, n.trees = best_iter))
+knitr::kable(ev_gb, digits = 4, caption = "Table 5.2: Gradient boosting on the test set")
+
+cv_curve <- data.frame(trees = seq_along(gb$cv.error), cv_error = gb$cv.error, train_error = gb$train.error)
+p_gbcv <- ggplot(cv_curve, aes(trees)) + geom_line(aes(y = train_error, colour = "Training"), linewidth = 1) +
+  geom_line(aes(y = cv_error, colour = "Cross-validation"), linewidth = 1) + geom_vline(xintercept = best_iter, linetype = "dashed", colour = pal$dark) +
+  scale_colour_manual(values = c(Training = pal$light, `Cross-validation` = pal$dark), name = NULL) +
+  labs(title = "Boosting: error as trees are added", x = "Number of trees", y = "Squared error",
+       caption = "Figure 5.1: Dashed line = chosen number of trees; CV error flattening shows where more trees stop helping.")
+p_gbcv; save_plot(p_gbcv, "03_boosting_cv_curve", 5)
+```
+
+## Task 5(d): Comparison against the best Milestone 2 model (4 marks)
+
+All models are evaluated on the **same test rows** with the **same metrics** (R-squared, RMSE, MAE).
+
+```{r m5d}
+ev_m2 <- eval_reg(paste0("Best Milestone 2: ", best_reg_name), best_reg, train, test)
+comp5 <- rbind(ev_m2, ev_bag, ev_rf, ev_gb); rownames(comp5) <- NULL
+knitr::kable(comp5, digits = 4, caption = "Table 5.3: Final comparison on the test set (same split, same metrics)")
+res$comp5 <- comp5
+
+# 5-fold cross-validation on the training data for stability (best single model, bagging, boosting)
+fit_bag_cv <- function(d) { X <- cbind(charges = d$charges, ens_x(d)); m <- randomForest::randomForest(charges ~ ., data = X, ntree = 200, mtry = p_vars)
+  list(predict = function(nd) as.numeric(predict(m, ens_x(nd)))) }
+fit_gb_cv <- function(d) { X <- cbind(charges = d$charges, ens_x(d)); m <- gbm::gbm(charges ~ ., data = X, distribution = "gaussian", n.trees = best_iter,
+  interaction.depth = 3, shrinkage = 0.02, n.minobsinnode = 10, bag.fraction = 0.7, n.cores = 1, verbose = FALSE)
+  list(predict = function(nd) as.numeric(predict(m, ens_x(nd), n.trees = best_iter))) }
+cv5 <- rbind(data.frame(Model = "Best Milestone 2", t(cv_reg(reg_fitters[[best_reg_name]], train))),
+             data.frame(Model = "Bagging", t(cv_reg(fit_bag_cv, train))),
+             data.frame(Model = "Boosting", t(cv_reg(fit_gb_cv, train))))
+knitr::kable(cv5, digits = 3, row.names = FALSE, caption = "Table 5.4: 5-fold cross-validation (training data) for stability")
+res$cv5 <- cv5
+
+p_ens_cmp <- comp5 %>% mutate(Model = factor(Model, levels = rev(Model))) %>% select(Model, Test_R2, Test_RMSE, Test_MAE) %>%
+  pivot_longer(-Model, names_to = "Metric", values_to = "Value") %>%
+  mutate(Metric = recode(Metric, Test_R2 = "R-squared (higher better)", Test_RMSE = "RMSE, USD (lower better)", Test_MAE = "MAE, USD (lower better)")) %>%
+  ggplot(aes(Model, Value, fill = Model)) + geom_col(width = 0.7) + coord_flip() + facet_wrap(~Metric, scales = "free_x") +
+  scale_fill_manual(values = setNames(colorRampPalette(c(pal$dark, pal$soft))(nrow(comp5)), rev(levels(factor(comp5$Model, levels = rev(comp5$Model))))), guide = "none") +
+  labs(title = "Best single model vs bagging vs boosting (test set)", x = NULL, y = NULL,
+       caption = "Figure 5.2: Same test rows and metrics for every model.") +
+  theme(axis.text.y = element_text(size = 8))
+p_ens_cmp; save_plot(p_ens_cmp, "01_ensemble_comparison", 5, 12, 5)
+
+# Feature importance from the ensembles
+imp_bag <- randomForest::importance(bag, type = 1)[, 1]
+imp_gb <- summary(gb, n.trees = best_iter, plotit = FALSE)
+imp_tab <- data.frame(variable = names(imp_bag), Bagging_pct_IncMSE = as.numeric(imp_bag)) %>%
+  left_join(data.frame(variable = imp_gb$var, Boosting_rel_influence = imp_gb$rel.inf), by = "variable")
+p_ensimp <- imp_tab %>% pivot_longer(-variable, names_to = "method", values_to = "value") %>%
+  ggplot(aes(reorder(variable, value), value, fill = method)) + geom_col(position = position_dodge(0.8), width = 0.7) + coord_flip() +
+  facet_wrap(~method, scales = "free_x") + scale_fill_manual(values = c(Bagging_pct_IncMSE = pal$mid, Boosting_rel_influence = pal$soft), guide = "none") +
+  labs(title = "Ensemble feature importance", x = NULL, y = "Importance (method-specific scale)",
+       caption = "Figure 5.3: Importance reflects predictive use, not causal effect. Correlated predictors can share importance.")
+p_ensimp; save_plot(p_ensimp, "02_ensemble_feature_importance", 5, 10, 4.5)
+```
+
+**Interpretation.** Compare the test rows of Table 5.3: best single model RMSE = `r round(comp5$Test_RMSE[1],0)`, bagging = `r round(comp5$Test_RMSE[2],0)`, boosting = `r round(comp5$Test_RMSE[4],0)` USD. `r if (min(comp5$Test_RMSE[c(2,4)]) < comp5$Test_RMSE[1]) "At least one ensemble beat the best single model on RMSE: tree ensembles capture the sharp smoker x BMI interaction and non-linearities automatically." else "Neither ensemble beat the best single model on RMSE: the structure here is smooth and low-dimensional (six predictors, one dominant), so a well-specified regularised polynomial model captures almost all the learnable signal, leaving ensembles nothing extra to gain."` In general, ensembles help most when the true relationship is complex and noisy; with few predictors and a dominant variable, the gain is small. **Is complexity justified?** Only if the improvement in RMSE/MAE (and its stability in cross-validation, Table 5.4) is large enough to matter financially; ensembles are harder to explain to regulators and customers and slower to maintain.
+
+## Task 5(e): Save the final ensemble model (2 marks)
+
+```{r m5e}
+# Final ensemble = the better of the two required ensembles (bagging, boosting) by test RMSE
+final_name <- if (ev_bag$Test_RMSE <= ev_gb$Test_RMSE) "Bagging" else "Boosting"
+final_fit  <- if (final_name == "Bagging") bag else gb
+make_ens_predictor <- function(model, type, n_trees) {   # self-contained: raw rows -> predicted charges
+  force(model); force(type); force(n_trees)
+  function(newdata) {
+    X <- data.frame(age = newdata$age, bmi = newdata$bmi, children = newdata$no_of_children,
+                    smoker = factor(newdata$smoker, levels = 0:1), gender = factor(newdata$gender, levels = 1:2),
+                    region = factor(newdata$region, levels = 1:4))
+    if (type == "gbm") { requireNamespace("gbm", quietly = TRUE); as.numeric(predict(model, X, n.trees = n_trees)) }
+    else { requireNamespace("randomForest", quietly = TRUE); as.numeric(predict(model, X)) }
+  }
+}
+ens_obj <- list(model = final_fit, name = final_name, type = ifelse(final_name == "Boosting", "gbm", "randomForest"),
+                n_trees = ifelse(final_name == "Boosting", best_iter, NA), predictors = names(ens_test),
+                test_metrics = comp5[comp5$Model == ifelse(final_name == "Bagging", ev_bag$Model, ev_gb$Model), ],
+                predict = make_ens_predictor(final_fit, ifelse(final_name == "Boosting", "gbm", "randomForest"), best_iter))
+saveRDS(ens_obj, f_ens)
+
+chk_e <- readRDS(f_ens)
+cat("Final ensemble:", chk_e$name, "\n")
+cat("Reloaded model predictions equal in-session predictions:",
+    isTRUE(all.equal(chk_e$predict(test5), if (final_name == "Boosting") as.numeric(predict(gb, ens_test, n.trees = best_iter)) else as.numeric(predict(bag, ens_test)))), "\n")
+print(round(head(chk_e$predict(test5), 5), 2))
+res$final_ens <- final_name
+```
+
+The final ensemble is **`r final_name`** (lower test RMSE of the two required ensembles). The saved object contains the fitted model, its settings and a `predict()` function that accepts raw customer rows.
+
+## Task 5(f): Summary of findings from every milestone (3 marks)
+
+```{r m5f-dashboard, fig.width=14, fig.height=9}
+# Model comparison dashboard (static)
+p_d1 <- p_reg_cmp + labs(caption = NULL, title = "M2: regression R-squared") + theme(legend.position = "bottom", axis.text.y = element_text(size = 7))
+p_d2 <- cls_tab %>% pivot_longer(-Model, names_to = "Metric", values_to = "Value") %>%
+  ggplot(aes(Metric, Value, fill = Model)) + geom_col(position = position_dodge(0.8), width = 0.7) +
+  scale_fill_manual(values = c(`Logistic regression` = pal$dark, `Decision tree` = pal$soft), name = NULL) + coord_cartesian(ylim = c(0, 1)) +
+  labs(title = "M2: classification metrics", x = NULL, y = NULL)
+p_d3 <- p_clu_charge + labs(caption = NULL, title = "M3: mean charges by cluster") + theme(axis.text.x = element_text(size = 6))
+p_d4 <- p_text_effect + labs(caption = NULL, title = "M4: text features vs RMSE") + theme(legend.position = "bottom")
+p_d5 <- p_ens_cmp + labs(caption = NULL, title = "M5: single model vs ensembles")
+g_dash <- gridExtra::arrangeGrob(p_d1, p_d2, p_d3, p_d4, p_d5, ncol = 2)
+grid::grid.draw(g_dash)
+ggplot2::ggsave(file.path(dir_vis, "Milestone5", "04_model_comparison_dashboard.png"), g_dash, width = 15, height = 10, dpi = 130)
+```
+
+*Figure 5.4: Static dashboard summarising regression, classification, clustering, text features and ensembles.*
+
+**Findings by milestone.**
+
+1. **Milestone 1.** The raw file contained `r res$dups` exact duplicate rows plus a few `?` placeholders; after cleaning, `r res$rows_clean` unique customers remained. Smokers' mean charges are `r round(res$smoker_ratio,1)` times non-smokers'. Smoking status has the strongest correlation with charges (r = `r round(res$cor_rank$r_with_charges[1],2)`), then age and BMI.
+2. **Milestone 2.** A single smoking variable explains most of the explainable variation; multiple regression and regularised polynomial pipelines add more. The best regression model was **`r best_reg_name`** (test R-squared `r round(reg_tab$Test_R2[which.min(reg_tab$Test_RMSE)],3)`, RMSE `r round(min(reg_tab$Test_RMSE),0)` USD); the best classifier was **`r best_cls_name`** (F1 `r round(max(cls_tab$F1),3)`).
+3. **Milestone 3.** K-means with k = `r k_final` (chosen by silhouette and elbow evidence) produced cost segments; the highest-cost segment is **`r top$label`** (mean charges `r format(round(top$mean_charges), big.mark=",")` USD, smoking rate `r round(top$smoking_rate,0)`%).
+4. **Milestone 4.** Synthetic intake notes were generated, cleaned, mined and re-encoded as features. Extraction agreed with the structured data (Table 4.3) and the new features changed model performance only marginally, because the text restated the existing columns.
+5. **Milestone 5.** On the regression target, test RMSE was `r round(comp5$Test_RMSE[1],0)` (best single), `r round(comp5$Test_RMSE[2],0)` (bagging) and `r round(comp5$Test_RMSE[4],0)` (boosting); the final saved ensemble is **`r final_name`**.
+
+**How the project progresses.** Clean, trustworthy data (M1) -> predictive models with honest testing (M2) -> unsupervised discovery of customer groups (M3) -> test of whether text adds information (M4) -> evidence on whether extra model complexity is worthwhile (M5). Each stage reused the previous stage's saved output.
+
+# Discussion and business recommendations
+
+All recommendations follow from the results above, and all are statements about association, not causation.
+
+1. **Collect smoking status accurately and completely.** It is the dominant cost driver; the raw file had missing smoker entries and `?` placeholders. Make the field mandatory with validation at data entry.
+2. **Use segmented pricing and underwriting tiers.** The cluster analysis found a distinct highest-cost pool (`r top$label`); tiering by smoking status together with BMI and age matches how costs actually separate.
+3. **Target wellness programmes at the highest-cost segment**, for example cessation and weight-management support, evaluated with a controlled pilot before assuming cost savings (we have shown association, not that changing behaviour changes cost).
+4. **Deploy a simple, explainable model first.** The best single model performs `r if (min(comp5$Test_RMSE[c(2,4)]) < comp5$Test_RMSE[1]) "close to, or slightly below," else "at least as well as"` the ensembles on this data, so the extra complexity is only justified if it delivers material, stable gains (Tables 5.3-5.4). Use the classifier as a decision-support flag for manual review, not as an automatic decision.
+5. **Fix data quality at source.** Removing `r res$dups` duplicate rows changed the effective sample size by about half; duplicate records would have inflated test scores through leakage.
+6. **Collect richer, genuinely independent information** (diagnoses, claims history, medications). The simulated notes added nothing; real clinical narratives might.
+
+**Limitations.** The dataset is small and cross-sectional; coding for gender is assumed; charges are heavily right-skewed; the notes are synthetic; associations may be confounded; and models were tuned lightly (single seed, one split plus cross-validation).
+
+# Conclusion
+
+INSUREANALYTICS delivered a connected workflow from raw data to ensemble modelling. Smoking status is the strongest predictor of charges, followed by age and BMI. Regularised polynomial pipelines and tree ensembles predict charges well on held-out data, clustering reveals a clear highest-cost segment, and text mining demonstrated an important lesson: text derived from existing columns restates rather than extends the data. Future work: real clinical text, calibrated classification thresholds, a hyper-parameter search, richer cross-validation, and fairness checks across gender and region.
+
+# Final verification of all saved files
+
+```{r verify-all}
+files <- c(f_data, f_reg, f_cls, f_clustd, f_clustm, f_notes, f_final, f_ens)
+verify <- do.call(rbind, lapply(files, function(f) {
+  obj <- readRDS(f)
+  data.frame(File = basename(f), Exists = file.exists(f), Size_KB = round(file.size(f) / 1024, 1),
+             Class = class(obj)[1], Rows_x_Cols_or_Length = if (is.data.frame(obj)) paste(nrow(obj), "x", ncol(obj)) else paste("list/model of", length(obj)))
+}))
+knitr::kable(verify, caption = "Table 6.1: Required .rds files, reloaded successfully")
+stopifnot(all(verify$Exists), nrow(verify) == 8)
+
+# Key numbers exported so the written report and defence guide use REAL results from this run
+sink(file.path(root, "results_summary.txt"))
+cat("INSUREANALYTICS results summary (generated by the notebook)\n\n")
+cat("Rows raw / clean / duplicates:", res$rows_raw, res$rows_clean, res$dups, "\n\n")
+cat("Regression table:\n"); print(res$reg_tab); cat("\nCV (regression):\n"); print(res$cv_tab)
+cat("\nClassification table:\n"); print(res$cls_tab); cat("\nCluster profile:\n"); print(as.data.frame(res$profile))
+cat("\nText extraction validation:\n"); print(res$text_valid)
+cat("\nText effect (regression):\n"); print(res$cmp_reg); cat("\nText effect (classification):\n"); print(res$cmp_cls)
+cat("\nEnsemble comparison:\n"); print(res$comp5); cat("\nCV (ensembles):\n"); print(res$cv5)
+cat("\nBMI-charges r:", res$r_bmi, "| smoker/non-smoker mean ratio:", res$smoker_ratio, "\n")
+cat("Best regression:", res$best_reg_name, "| best classifier:", res$best_cls_name, "| k:", res$k_final, "| final ensemble:", res$final_ens, "\n")
+sink()
+cat("Wrote results_summary.txt\n")
+```
+
+```{r session-info}
+sessionInfo()   # package versions for reproducibility
+```
+
+# References {#references}
+
+[1] R Core Team, *R: A Language and Environment for Statistical Computing*. Vienna, Austria: R Foundation for Statistical Computing. [Online]. Available: https://www.R-project.org/
+
+[2] G. James, D. Witten, T. Hastie and R. Tibshirani, *An Introduction to Statistical Learning with Applications in R*, 2nd ed. New York, NY, USA: Springer, 2021.
+
+[3] J. Friedman, T. Hastie and R. Tibshirani, "Regularization paths for generalized linear models via coordinate descent," *Journal of Statistical Software*, vol. 33, no. 1, pp. 1-22, 2010.
+
+[4] L. Breiman, "Bagging predictors," *Machine Learning*, vol. 24, no. 2, pp. 123-140, 1996.
+
+[5] L. Breiman, "Random forests," *Machine Learning*, vol. 45, no. 1, pp. 5-32, 2001.
+
+[6] J. H. Friedman, "Greedy function approximation: A gradient boosting machine," *The Annals of Statistics*, vol. 29, no. 5, pp. 1189-1232, 2001.
+
+[7] P. J. Rousseeuw, "Silhouettes: A graphical aid to the interpretation and validation of cluster analysis," *Journal of Computational and Applied Mathematics*, vol. 20, pp. 53-65, 1987.
+
+[8] H. Wickham, *ggplot2: Elegant Graphics for Data Analysis*. New York, NY, USA: Springer-Verlag, 2016.
+
+[9] I. Feinerer, K. Hornik and D. Meyer, "Text mining infrastructure in R," *Journal of Statistical Software*, vol. 25, no. 5, pp. 1-54, 2008.
+
+*(Reference list is for the notebook. Verify each entry's details against the publisher's page before final submission, and add the packages' CRAN documentation for `glmnet`, `randomForest`, `gbm`, `cluster`, `SnowballC` and `wordcloud` as you actually cite them.)*
